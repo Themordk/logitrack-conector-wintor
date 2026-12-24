@@ -11,6 +11,7 @@ import oracledb from 'oracledb';
 import type { ConfigConector } from '../../motor/config.js';
 import type { FonteErp, LeitorErp, Linha } from '../../motor/fonte.js';
 import type { Logger } from '../../motor/log.js';
+import { esperar } from '../../motor/util.js';
 
 export type { Linha };
 
@@ -122,6 +123,21 @@ export class FonteOracle implements FonteDados {
    * travar ninguém no Winthor.
    */
   async naMesmaFoto<T>(fn: (leitor: LeitorErp) => Promise<T>): Promise<T> {
+    for (let tentativa = 1; ; tentativa++) {
+      try {
+        return await this.umaFoto(fn);
+      } catch (e) {
+        // O Oracle recusa a foto por alguns segundos quando uma tabela acabou de ser mexida
+        // (ORA-01466, manutenção do Winthor) ou quando a leitura demorou demais (ORA-01555).
+        const msg = (e as Error).message ?? '';
+        if (tentativa >= 4 || !/ORA-(01466|01555)/.test(msg)) throw e;
+        this.log.warn('oracle.foto_refeita', { tentativa, mensagem: msg.split('\n')[0] });
+        await esperar(tentativa * 2_000);
+      }
+    }
+  }
+
+  private async umaFoto<T>(fn: (leitor: LeitorErp) => Promise<T>): Promise<T> {
     return this.comConexao(async (c) => {
       await c.execute('SET TRANSACTION READ ONLY');
       try {

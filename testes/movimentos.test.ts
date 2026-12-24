@@ -454,3 +454,28 @@ test('FonteOracle: trava o pedido, confere e só então grava e confirma; recusa
   await leitura.fonte.marcarPedidoConferido(77, (e) => { visto = e; return 'parar'; });
   assert.deepEqual(visto, { numped: 77, posicao: 'L', localizacaoPedido: null, dtcancel: null, itens: [{ produtoCodigoErp: 'WTH-PROD-9', quantidade: 2.5 }] });
 });
+
+test('FonteOracle: foto recusada pelo Oracle (tabela recém-alterada) é refeita; outro erro, não', async () => {
+  const montar = (erros: string[]) => {
+    const log: string[] = [];
+    const conn = {
+      callTimeout: 0,
+      async execute(sql: string) {
+        log.push(sql);
+        if (sql.startsWith('SET ')) return {};
+        const e = erros.shift();
+        if (e) throw new Error(e);
+        return { rows: [{ X: 1 }] };
+      },
+      async rollback() { log.push('ROLLBACK'); },
+      async close() {},
+    };
+    const Ctor = FonteOracle as unknown as new (...a: unknown[]) => FonteOracle;
+    return { fonte: new Ctor({ getConnection: async () => conn }, 'WINTHOR', '1', 60_000, loggerSilencioso), log };
+  };
+  const a = montar(['ORA-01466: unable to read data - table definition has changed']);
+  assert.deepEqual(await a.fonte.naMesmaFoto((l) => l.consultar('SELECT 1')), [{ X: 1 }]);
+  assert.deepEqual(a.log, ['SET TRANSACTION READ ONLY', 'SELECT 1', 'ROLLBACK', 'SET TRANSACTION READ ONLY', 'SELECT 1', 'ROLLBACK']);
+  const b = montar(['ORA-00942: table or view does not exist']);
+  await assert.rejects(b.fonte.naMesmaFoto((l) => l.consultar('SELECT 1')), /ORA-00942/);
+});
