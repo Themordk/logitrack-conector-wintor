@@ -41,10 +41,12 @@ const lista: DefinicaoErro[] = [
   { codigo: 'CONFIGURACAO_WMS_INCOMPLETA', mensagem: 'Falta configuração no WMS (ex.: endereço de cancelamento).', responsavel: 'suporte_logitrack', transitorio: false },
   { codigo: 'ERRO_VALIDACAO_GATEWAY', mensagem: 'O LogiTrack recusou o registro.', responsavel: 'suporte_logitrack', transitorio: false },
   { codigo: 'REQUISICAO_RECUSADA', mensagem: 'O LogiTrack recusou a requisição inteira (erro do conector).', responsavel: 'suporte_logitrack', transitorio: false },
-  { codigo: 'RETENTATIVAS_ESGOTADAS', mensagem: 'Falhou por mais de 24 h seguidas; parado para análise.', responsavel: 'suporte_logitrack', transitorio: false },
+  { codigo: 'RETENTATIVAS_ESGOTADAS', mensagem: 'Falhou por mais de 24 h com o LogiTrack no ar; parado para análise.', responsavel: 'suporte_logitrack', transitorio: false },
   { codigo: 'DOCUMENTO_CANCELADO_NO_WMS', mensagem: 'O WMS respondeu que o documento já existe, mas lá ele está cancelado; nada novo foi gravado.', responsavel: 'supervisor', transitorio: false },
   { codigo: 'DOCUMENTO_DUPLICADO', mensagem: 'Já existe no WMS outro documento ativo com o mesmo código ou o mesmo número de pedido para o cliente.', responsavel: 'suporte_logitrack', transitorio: false },
   { codigo: 'DOCUMENTO_EXCLUIDO', mensagem: 'O documento foi excluído no WMS e não pode ser reenviado.', responsavel: 'supervisor', transitorio: false },
+  { codigo: 'DOCUMENTO_GRANDE_DEMAIS', mensagem: 'O LogiTrack recusou o documento por ser grande demais, duas vezes. O documento inteiro não foi gravado.', responsavel: 'suporte_logitrack', transitorio: false },
+  { codigo: 'CONTEUDO_ILEGIVEL', mensagem: 'O conteúdo guardado na fila deste computador não pôde ser lido. O registro volta sozinho na próxima leitura do Winthor.', responsavel: 'suporte_logitrack', transitorio: false },
   { codigo: 'VALIDACAO_LOCAL', mensagem: 'Registro bloqueado pelo conector antes do envio (dado inválido).', responsavel: 'cadastro_cliente', transitorio: false },
 ];
 
@@ -86,3 +88,8 @@ export function classificarErroItem(status: string, texto: string | undefined, c
   if (/campos ausentes|obrigat[oó]ri|array itens/.test(t)) return 'CAMPOS_OBRIGATORIOS';
   return 'ERRO_VALIDACAO_GATEWAY';
 }
+
+/** Falhas em que o problema pode ser o LogiTrack (ou a internet) fora do ar, e não o item. */
+export const FALHAS_DE_DISPONIBILIDADE: ReadonlySet<string> = new Set([
+  'REDE_INDISPONIVEL', 'TEMPO_ESGOTADO', 'GATEWAY_INDISPONIVEL', 'LIMITE_DE_TAXA', 'RESPOSTA_INVALIDA',
+]);

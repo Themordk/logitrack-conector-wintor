@@ -19,6 +19,7 @@ import { execFileSync } from 'node:child_process';
 import { createCipheriv, createDecipheriv, hkdfSync, randomBytes } from 'node:crypto';
 import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, win32 } from 'node:path';
+import { NOME_SERVICO, sidDoServico } from './windows.js';
 
 export interface Segredos {
   oracleSenha: string;
@@ -188,10 +189,14 @@ export interface ResultadoGravacao {
 
 export function gravarSegredos(arquivo: string, segredos: Segredos, op: OpcoesCofre = {}): ResultadoGravacao {
   validarSegredos(segredos);
+  return gravarCofre(arquivo, JSON.stringify(segredos), op);
+}
+
+/** Grava qualquer texto cifrado para este computador. */
+export function gravarCofre(arquivo: string, texto: string, op: OpcoesCofre = {}): ResultadoGravacao {
   const plataforma = op.plataforma ?? process.platform;
   const rec = op.recursos ?? recursosWindows;
   mkdirSync(dirname(arquivo), { recursive: true });
-  const texto = JSON.stringify(segredos);
   const avisos: string[] = [];
   let conteudo: ArquivoCofre | null = null;
   const arquivosParaRestringir = [arquivo];
@@ -219,9 +224,10 @@ export function gravarSegredos(arquivo: string, segredos: Segredos, op: OpcoesCo
   writeFileSync(arquivo, JSON.stringify(conteudo, null, 2), { mode: 0o600 });
 
   if (plataforma === 'win32') {
-    const sids = ['S-1-5-32-544', 'S-1-5-18']; // Administradores, SYSTEM
+    // Administradores, SYSTEM e a conta do serviço (que não é administradora)
+    const sids = ['S-1-5-32-544', 'S-1-5-18', sidDoServico(NOME_SERVICO)];
     const sid = rec.sidUsuarioAtual();
-    if (sid) sids.push(sid);
+    if (sid && !sids.includes(sid)) sids.push(sid);
     try {
       for (const a of arquivosParaRestringir) rec.restringirAcesso(a, sids);
       if (!sid) avisos.push('Não foi possível identificar o usuário atual; rode o conector como administrador ou como o serviço.');
@@ -241,6 +247,26 @@ export function metodoDoCofre(arquivo: string): MetodoCofre | null {
 }
 
 export function lerSegredos(arquivo: string, op: OpcoesCofre = {}): Segredos {
+  const segredos = JSON.parse(abrirCofre(arquivo, op)) as Segredos;
+  validarSegredos(segredos);
+  return segredos;
+}
+
+/**
+ * Chave que cifra a fila deste computador; criada na primeira vez.
+ * `filaExiste` evita criar uma chave nova por cima de uma fila que precisa da antiga.
+ */
+export function chaveDaFila(arquivo: string, filaCifrada: boolean, op: OpcoesCofre = {}): Buffer {
+  if (!existsSync(arquivo)) {
+    if (filaCifrada) throw new Error(`A chave da fila não foi encontrada (${arquivo}). Sem ela, a fila deste computador não abre.`);
+    gravarCofre(arquivo, randomBytes(32).toString('base64'), op);
+  }
+  const chave = Buffer.from(abrirCofre(arquivo, op), 'base64');
+  if (chave.length !== 32) throw new Error(`Chave da fila inválida: ${arquivo}`);
+  return chave;
+}
+
+export function abrirCofre(arquivo: string, op: OpcoesCofre = {}): string {
   if (!existsSync(arquivo)) {
     throw new Error(`Segredos não configurados (${arquivo}). Rode: conector configurar`);
   }
@@ -264,9 +290,7 @@ export function lerSegredos(arquivo: string, op: OpcoesCofre = {}): Segredos {
   } catch (e) {
     throw new Error(`Não foi possível abrir os segredos (${(e as Error).message}). Se o arquivo veio de outro computador ou foi alterado, rode: conector configurar`);
   }
-  const segredos = JSON.parse(texto) as Segredos;
-  validarSegredos(segredos);
-  return segredos;
+  return texto;
 }
 
 function validarSegredos(s: Segredos): void {

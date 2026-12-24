@@ -11,137 +11,13 @@ import { Despachante } from '../motor/envio/despachante.js';
 import { HttpTransporte } from '../motor/envio/transporte.js';
 import { loggerSilencioso } from '../motor/log.js';
 import { validarConfig, type ConfigConector } from '../motor/config.js';
-import type { EstadoPedidoWinthor, FonteDados, Linha, ResultadoMarcacao } from '../winthor/oracle/fonte.js';
+import type { EstadoPedidoWinthor } from '../winthor/oracle/fonte.js';
 import { FonteOracle } from '../winthor/oracle/fonte.js';
 import { acompanharPedidos, lerNfEntrada, lerPedidos } from '../winthor/leitores/movimentos.js';
-import { criarMarcadorPedido } from '../winthor/leitores/marcacao.js';
+import { criarPosDocumento } from '../winthor/leitores/marcacao.js';
 import { mapearNfEntrada, mapearPedido } from '../winthor/leitores/mapa-movimentos.js';
 import { GatewayFalso } from './gateway-falso.js';
-
-// ------------------------------------------------------------------ Winthor falso
-
-interface ItemW { codprod: number; qt: number; pvenda?: number }
-interface PedidoW {
-  origem: 'PED' | 'REQ';
-  numero: number;
-  codcli?: number;
-  posicao: string;
-  localizacao: string | null;
-  dtcancel: Date | null;
-  dtwms?: Date | null;
-  data: Date;
-  itens: ItemW[];
-  numcar?: number;
-  rota?: string | null;
-}
-interface NfW { numtransent: number; numnota: number; serie?: string; codfornec: number; codoper: string; qtdCodoper?: number; cancelada?: boolean; itens: ItemW[] }
-
-class WinthorFalso implements FonteDados {
-  pedidos = new Map<string, PedidoW>();
-  nfs = new Map<number, NfW>();
-  ocupado = false;
-  marcacoes: { numped: number; resultado: string }[] = [];
-  consultas: string[] = [];
-
-  pedido(p: Partial<PedidoW> & { numero: number; itens: ItemW[] }): PedidoW {
-    const ped: PedidoW = { origem: 'PED', posicao: 'L', localizacao: null, dtcancel: null, data: new Date('2027-02-10T10:00:00Z'), codcli: 11, rota: 'WTH-ROTA-1', ...p };
-    this.pedidos.set(`${ped.origem}:${ped.numero}`, ped);
-    return ped;
-  }
-
-  private cab(p: PedidoW): Linha {
-    const ped = p.origem === 'PED';
-    return {
-      ORIGEM: p.origem, NUMERO: p.numero, CODIGO_ERP: `WTH-${p.origem}-${p.numero}`, NUMERO_PEDIDO: p.numero,
-      PARCEIRO_CODIGO_ERP: ped ? `WTH-CLI-${p.codcli}` : 'WTH-INTERNO', TIPO_SAIDA_CODIGO_ERP: ped ? 'WTH-TS-VENDA' : 'WTH-TS-REQ',
-      DATA_EMISSAO: p.data, VALOR_PEDIDO: ped ? p.itens.reduce((s, i) => s + i.qt * (i.pvenda ?? 1), 0) : 0,
-      ROTA_CODIGO_ERP: ped ? p.rota : null, NUMCAR: p.numcar ?? null, PLACA: p.numcar ? 'ABC1D23' : null, VEICULO: null,
-      VENDEDOR: ped ? 'JOAO' : null, PRIORIDADE_WINTHOR: 1, POSICAO: p.posicao,
-    };
-  }
-
-  private itensLinhas(p: PedidoW): Linha[] {
-    return p.itens.map((i, k) => ({
-      ORIGEM: p.origem, NUMERO: p.numero, SEQ: k + 1, CODPROD: i.codprod, PRODUTO_CODIGO_ERP: `WTH-PROD-${i.codprod}`,
-      QUANTIDADE: i.qt, VALOR_UNITARIO: i.pvenda ?? 1, VALOR_TOTAL: i.qt * (i.pvenda ?? 1),
-    }));
-  }
-
-  private numeros(b: Record<string, unknown>): number[] {
-    return Object.entries(b).filter(([k]) => /^n\d+$/.test(k)).map(([, v]) => Number(v));
-  }
-
-  async consultar<T extends Linha = Linha>(sql: string, b: Record<string, unknown> = {}): Promise<T[]> {
-    const view = /FROM\s+\w+\.(WMS_CLT_\w+)/i.exec(sql)?.[1]?.toUpperCase() ?? '';
-    this.consultas.push(view);
-    const todos = [...this.pedidos.values()];
-    if (view === 'WMS_CLT_PEDIDOS') {
-      const origens = Object.entries(b).filter(([k]) => /^o\d+$/.test(k)).map(([, v]) => v);
-      return todos
-        .filter((p) => origens.includes(p.origem))
-        .filter((p) => (p.origem === 'PED' ? ['L', 'M'].includes(p.posicao) && p.localizacao === null && !p.dtcancel : p.posicao === 'L'))
-        .map((p) => this.cab(p)) as T[];
-    }
-    if (view === 'WMS_CLT_PEDIDOS_ITEM') {
-      const ns = this.numeros(b);
-      return todos.filter((p) => p.origem === b.origem && ns.includes(p.numero)).flatMap((p) => this.itensLinhas(p)) as T[];
-    }
-    if (view === 'WMS_CLT_PEDIDOS_SITUACAO') {
-      const ns = this.numeros(b);
-      return todos.filter((p) => p.origem === b.origem && ns.includes(p.numero)).map((p) => ({
-        ORIGEM: p.origem, NUMERO: p.numero, CODIGO_ERP: `WTH-${p.origem}-${p.numero}`, POSICAO: p.posicao,
-        LOCALIZACAOPEDIDO: p.localizacao, DTCANCEL: p.dtcancel, CANCELADO: p.dtcancel || p.posicao === 'C' ? 1 : 0,
-        QTD_ITENS: p.itens.length, ASSINATURA_ITENS: p.itens.map((i) => `${i.codprod}|${i.qt}`).sort().join(','),
-      })) as unknown as T[];
-    }
-    const cabNf = (n: NfW): Linha => ({
-      CODIGO_ERP: `WTH-NFE-${n.numtransent}`, NUMTRANSENT: n.numtransent, NUMERO_NOTA: n.numnota, SERIE: n.serie ?? '1',
-      CHAVE_NFE: '1'.repeat(44), DATA_EMISSAO: new Date('2027-02-09T00:00:00Z'), DATA_ENTRADA: new Date('2027-02-10T00:00:00Z'),
-      CODOPER: n.codoper, TIPO_ENTRADA_CODIGO_ERP: `WTH-TE-${n.codoper}`, PARCEIRO_CODIGO_ERP: `WTH-FORN-${n.codfornec}`,
-      VALOR_TOTAL_PRODUTOS: 10, VALOR_TOTAL_NOTA: 10, QTD_ITENS: n.itens.length, QTD_CODOPER: n.qtdCodoper ?? 1, CANCELADA: n.cancelada ? 1 : 0,
-    });
-    if (view === 'WMS_CLT_NFENT') {
-      if ('corte' in b) return [...this.nfs.values()].map(cabNf) as T[];
-      const ns = this.numeros(b);
-      return [...this.nfs.values()].filter((n) => ns.includes(n.numtransent)).map(cabNf) as T[];
-    }
-    if (view === 'WMS_CLT_NFENT_ITEM') {
-      const ns = this.numeros(b);
-      return [...this.nfs.values()].filter((n) => ns.includes(n.numtransent) && !n.cancelada).flatMap((n) => n.itens.map((i) => ({
-        NUMTRANSENT: n.numtransent, PRODUTO_CODIGO_ERP: `WTH-PROD-${i.codprod}`, QUANTIDADE: i.qt, VALOR_TOTAL: i.qt,
-      }))) as unknown as T[];
-    }
-    return [];
-  }
-
-  async emBlocos<T extends Linha = Linha>(sql: string, b: Record<string, unknown>, _t: number, fn: (l: T[]) => Promise<void>): Promise<number> {
-    const l = await this.consultar<T>(sql, b);
-    await fn(l);
-    return l.length;
-  }
-
-  async testarPermissaoMarcacao() {}
-
-  /** Imita FonteOracle.marcarPedidoConferido (a lógica SQL real tem teste próprio abaixo). */
-  async marcarPedidoConferido(numped: number, conferir: (e: EstadoPedidoWinthor) => string | null): Promise<ResultadoMarcacao> {
-    const reg = (resultado: ResultadoMarcacao) => { this.marcacoes.push({ numped, resultado: resultado.resultado }); return resultado; };
-    if (this.ocupado) return reg({ resultado: 'ocupado', motivo: 'Pedido em uso no Winthor neste instante.' });
-    const p = this.pedidos.get(`PED:${numped}`);
-    if (!p) return reg({ resultado: 'recusado', motivo: 'não existe' });
-    if (p.localizacao === 'WMS') return reg({ resultado: 'ja_marcado' });
-    const motivo = conferir({
-      numped, posicao: p.posicao, localizacaoPedido: p.localizacao, dtcancel: p.dtcancel,
-      itens: p.itens.map((i) => ({ produtoCodigoErp: `WTH-PROD-${i.codprod}`, quantidade: i.qt })),
-    });
-    if (motivo) return reg({ resultado: 'recusado', motivo });
-    p.localizacao = 'WMS';
-    p.dtwms = new Date();
-    return reg({ resultado: 'marcado' });
-  }
-
-  versaoServidor() { return '19'; }
-  async fechar() {}
-}
+import { WinthorFalso } from './winthor-falso.js';
 
 // ------------------------------------------------------------------ montagem
 
@@ -156,7 +32,7 @@ function config(extra: Record<string, unknown> = {}, mov: Record<string, unknown
   return validarConfig({
     api: { urlBase: 'http://127.0.0.1:1' },
     oracle: { connectString: 'x:1521/X', usuario: 'U', schema: 'WINTHOR', filial: '1' },
-    movimentos: { ativo: true, dataCorte: '2027-02-01', ...mov },
+    movimentos: { ativo: true, dataCorte: '2027-02-01', estabilidadeNfSeg: 0, ...mov },
     ...extra,
   }, '/tmp/conector');
 }
@@ -196,7 +72,9 @@ function ctx(c: ConfigConector = cfg) {
 
 function despachante(c: ConfigConector = cfg) {
   const d = new Despachante({ fila, transporte, log: loggerSilencioso, relogio: relogio.fn });
-  d.definirPosProcessador('documento_saida', criarMarcadorPedido({ fila, transporte, oracle: () => winthor, log: loggerSilencioso, cfg: c }));
+  const pos = criarPosDocumento({ fila, transporte, oracle: () => winthor, log: loggerSilencioso, cfg: c });
+  d.definirPosProcessador('documento_saida', pos);
+  d.definirPosProcessador('documento_entrada', pos);
   return d;
 }
 
@@ -259,7 +137,7 @@ test('pedido: vai ao WMS, é conferido lendo de volta e só então é marcado no
   assert.equal(doc('WTH-PED-100')?.status, 0);
   assert.deepEqual(doc('WTH-PED-100')?.itens, [{ codigo_erp_produto: 'WTH-PROD-1', quantidade: 3 }, { codigo_erp_produto: 'WTH-PROD-2', quantidade: 2 + 1 }]);
   const gets = gw.chamadas.filter((c) => c.metodo === 'GET' && c.caminho.includes('/movements/documentos-saida/'));
-  assert.deepEqual(gets.map((g) => g.caminho), ['/movements/documentos-saida/WTH-PED-100'], 'confere no WMS antes de marcar (só o pedido)');
+  assert.deepEqual(gets.map((g) => g.caminho), ['/movements/documentos-saida/WTH-PED-100', '/movements/documentos-saida/WTH-REQ-7'], 'todo documento é lido de volta no WMS');
   assert.equal(winthor.pedidos.get('PED:100')!.localizacao, 'WMS');
   assert.deepEqual(winthor.marcacoes, [{ numped: 100, resultado: 'marcado' }]);
   assert.equal(winthor.pedidos.get('REQ:7')!.localizacao, null);

@@ -275,7 +275,21 @@ export class Despachante {
       return;
     }
     const def = ENTIDADES[entidade];
-    const itens = lote.map((m) => JSON.parse(m.payload ?? 'null') as Record<string, unknown>);
+    const itens: Record<string, unknown>[] = [];
+    const legiveis: Mensagem[] = [];
+    for (const m of lote) {
+      try {
+        itens.push(JSON.parse(m.payload ?? 'null') as Record<string, unknown>);
+        legiveis.push(m);
+      } catch {
+        // Uma linha estragada no disco não pode segurar o lote. Descartada, a próxima leitura
+        // do Winthor coloca o registro na fila de novo.
+        this.fila.descartar(m.id, 'CONTEUDO_ILEGIVEL', descreverErro('CONTEUDO_ILEGIVEL').mensagem);
+        this.log.error('envio.conteudo_ilegivel', { entidade: m.entidade, chave: m.chave });
+      }
+    }
+    lote = legiveis;
+    if (!lote.length) return;
     const corpo = { items: itens };
     const tamanho = Buffer.byteLength(JSON.stringify(corpo));
     if (tamanho > MAX_BYTES_CORPO && lote.length > 1) {
@@ -385,6 +399,7 @@ export class Despachante {
         requestId,
         requestIdGateway: rid,
         posProcessamento: Boolean(this.posProcessadores[m.entidade]) && !parcial,
+        itensGravados: Number.isInteger(res.itens?.gravados) ? Number(res.itens.gravados) : null,
       });
       if (parcial) {
         this.fila.registrarPendencia({
@@ -436,8 +451,23 @@ export class Despachante {
       }
     }
     if (resp.status === 413) {
-      this.lote.reduzir(entidade);
-      this.fila.devolverSemContar(ids);
+      const sozinho = lote.length === 1 ? lote[0]! : null;
+      if (!sozinho) {
+        this.lote.reduzir(entidade);
+        this.fila.devolverSemContar(ids);
+        return true;
+      }
+      // Documento sozinho e ainda grande demais: uma nova tentativa e, se repetir, para.
+      const f = { codigo: 'DOCUMENTO_GRANDE_DEMAIS', mensagem: `HTTP 413 ${msgErro}`.trim(), http: 413, requestId };
+      this.disjuntor.registrarSucesso();
+      if (sozinho.erro_codigo === f.codigo) {
+        this.fila.marcarQuarentena(sozinho.id, f);
+        this.contadores.itensQuarentena++;
+        this.log.error('envio.documento_grande_demais', { entidade, chave: sozinho.chave, linhas: sozinho.linhas, request_id: requestId });
+      } else {
+        this.fila.marcarRetentativa(sozinho.id, { ...f, retryAfterMs: 30_000 });
+        this.contadores.itensRetentativa++;
+      }
       return true;
     }
     if (HTTP_TRANSITORIO.has(resp.status) || resp.status >= 500) {
@@ -499,7 +529,7 @@ export class Despachante {
       resp = await this.transporte.enviar({
         metodo: 'POST',
         caminho,
-        corpo: JSON.parse(m.payload ?? '{}'),
+        corpo: corpoCancelamento(m),
         cabecalhos: { 'x-request-id': requestId, 'idempotency-key': chaveIdempotencia(m) },
         timeoutMs: this.timeoutMs,
       });
@@ -627,6 +657,14 @@ export class Despachante {
         }
       }
     }
+  }
+}
+
+function corpoCancelamento(m: Mensagem): unknown {
+  try {
+    return JSON.parse(m.payload ?? '{}');
+  } catch {
+    return { motivo: 'Cancelado no Winthor', solicitado_por: 'conector-winthor' };
   }
 }
 

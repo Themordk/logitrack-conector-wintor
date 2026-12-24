@@ -10,6 +10,7 @@ import { lerSegredos, metodoDoCofre, type Segredos } from '../motor/cofre.js';
 import { CAMINHO_SAUDE, CAMINHO_TESTE_CHAVE } from '../motor/contrato.js';
 import { HttpTransporte, VERSAO_CONECTOR, type Transporte } from '../motor/envio/transporte.js';
 import { Fila } from '../motor/fila/fila.js';
+import { situacaoFuso } from '../motor/fuso.js';
 import { loggerSilencioso } from '../motor/log.js';
 import { FonteOracle, type FonteDados } from './oracle/fonte.js';
 import { VIEWS } from './oracle/views.js';
@@ -29,6 +30,8 @@ export interface DependenciasDiagnostico {
   abrirOracle?: (cfg: ConfigConector['oracle'], senha: string) => Promise<FonteDados>;
   criarTransporte?: (cfg: ConfigConector, segredos: Segredos) => Transporte;
   versaoNode?: string;
+  /** Fila já aberta (diagnóstico pedido ao serviço). */
+  fila?: Fila;
 }
 
 const GB = 1024 ** 3;
@@ -69,20 +72,29 @@ export async function executarDiagnostico(cfg: ConfigConector, dep: Dependencias
   }
 
   try {
-    const fila = new Fila(cfg.fila.arquivo);
-    try {
-      const integ = fila.verificarIntegridade();
-      const r = fila.resumo();
-      const abertas = r.porEstado.filter((x) => !['ENVIADO', 'DESCARTADO'].includes(x.estado)).reduce((a, x) => a + x.total, 0);
-      const quarentena = r.quarentenaPorMotivo.reduce((a, x) => a + x.total, 0);
-      add('Máquina', 'Fila local', integ === 'ok' ? 'OK' : 'FALHA',
-        integ === 'ok' ? `${abertas} pendentes · ${quarentena} em quarentena · ${cfg.fila.arquivo}` : `Arquivo corrompido (${integ}). Restaure o backup da fila.`);
-    } finally {
-      fila.fechar();
+    if (!dep.fila && !existsSync(cfg.fila.arquivo)) {
+      add('Máquina', 'Fila local', 'OK', `Ainda não criada: nasce na primeira execução · ${cfg.fila.arquivo}`);
+    } else {
+      const fila = dep.fila ?? new Fila(cfg.fila.arquivo);
+      try {
+        const integ = fila.verificarIntegridade();
+        const r = fila.resumo();
+        const abertas = r.porEstado.filter((x) => !['ENVIADO', 'DESCARTADO'].includes(x.estado)).reduce((a, x) => a + x.total, 0);
+        const quarentena = r.quarentenaPorMotivo.reduce((a, x) => a + x.total, 0);
+        add('Máquina', 'Fila local', integ === 'ok' ? 'OK' : 'FALHA',
+          integ === 'ok' ? `${abertas} pendentes · ${quarentena} em quarentena · ${cfg.fila.arquivo}` : `Arquivo corrompido (${integ}). Restaure o backup da fila.`);
+      } finally {
+        if (!dep.fila) fila.fechar();
+      }
     }
   } catch (e) {
     add('Máquina', 'Fila local', 'FALHA', (e as Error).message);
   }
+
+  const f = situacaoFuso(cfg.fuso);
+  add('Máquina', 'Fuso horário', f.igual ? 'OK' : 'AVISO', f.igual
+    ? `Filial em ${cfg.fuso}, igual ao deste computador.`
+    : `Filial em ${cfg.fuso} e este computador em ${f.sistema}. As datas dos documentos usam o da filial; confira o fuso e o relógio do Windows.`);
 
   // ---------------------------------------------------------------- segredos
   let segredos: Segredos | null = null;

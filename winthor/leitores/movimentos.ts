@@ -16,6 +16,10 @@
  *
  * 3. lerNfEntrada (120 s) — NFs com entrada nos últimos N dias (janela móvel), mais as já
  *    enviadas em acompanhamento (para perceber cancelamento depois que saem da janela).
+ *    Nota nova só é enviada depois de vir igual em duas leituras (pode estar em digitação).
+ *
+ * Cabeçalho e itens são lidos na mesma foto do banco, e o número de itens tem de bater com o
+ * do cabeçalho: documento lido pela metade nunca é enviado.
  *
  * Regra que vale para todos: documento que o WMS JÁ ACEITOU nunca é reenviado como se fosse
  * novo. O WMS responderia "already_exists" sem aplicar a mudança, e a divergência ficaria
@@ -26,6 +30,7 @@ import { dependenciasDoPayload, PRIORIDADE, type Entidade } from '../../motor/co
 import type { Fila } from '../../motor/fila/fila.js';
 import type { Logger } from '../../motor/log.js';
 import type { FonteDados, Linha } from '../oracle/fonte.js';
+import { lerNaMesmaFoto, type LeitorErp } from '../../motor/fonte.js';
 import { hashConteudo } from '../../motor/util.js';
 import {
   consolidarItens,
@@ -45,7 +50,7 @@ const CICLOS_AUSENTE_PARA_EXCLUIR = 2;
 const DIAS_ACOMPANHAMENTO_SAIDA = 60;
 
 /** Pendências de conteúdo que somem sozinhas quando o documento é lido de novo sem o problema. */
-const PENDENCIAS_DE_CONTEUDO = ['DOCUMENTO_INCOMPLETO', 'DOCUMENTO_SEM_ITENS', 'ITEM_QUANTIDADE_INVALIDA', 'NF_OPERACOES_MISTURADAS'];
+const PENDENCIAS_DE_CONTEUDO = ['DOCUMENTO_INCOMPLETO', 'DOCUMENTO_SEM_ITENS', 'ITEM_QUANTIDADE_INVALIDA', 'NF_OPERACOES_MISTURADAS', 'LEITURA_INCOMPLETA'];
 
 export interface ContextoMovimentos {
   fila: Fila;
@@ -65,9 +70,11 @@ export interface ContagemMovimentos {
   retidos: number;
   alteradosAposEnvio: number;
   cancelamentos: number;
+  /** Notas vistas pela primeira vez (ou ainda mudando): saem quando vierem iguais em duas leituras. */
+  emObservacao: number;
 }
 
-const nova = (): ContagemMovimentos => ({ lidos: 0, novos: 0, atualizados: 0, semMudanca: 0, retidos: 0, alteradosAposEnvio: 0, cancelamentos: 0 });
+const nova = (): ContagemMovimentos => ({ lidos: 0, novos: 0, atualizados: 0, semMudanca: 0, retidos: 0, alteradosAposEnvio: 0, cancelamentos: 0, emObservacao: 0 });
 
 function blocos<T>(lista: T[], n = BLOCO_IN): T[][] {
   const r: T[][] = [];
@@ -82,12 +89,12 @@ function inNumeros(coluna: string, numeros: number[]): { sql: string; binds: Rec
   return { sql: `${coluna} IN (${numeros.map((_, i) => `:n${i}`).join(', ')})`, binds };
 }
 
-async function itensPorNumero(ctx: ContextoMovimentos, view: string, colunaNumero: string, filtroExtra: string, bindsExtra: Record<string, unknown>, numeros: number[]): Promise<Map<number, Linha[]>> {
+async function itensPorNumero(ctx: ContextoMovimentos, leitor: LeitorErp, view: string, colunaNumero: string, filtroExtra: string, bindsExtra: Record<string, unknown>, numeros: number[]): Promise<Map<number, Linha[]>> {
   const s = ctx.cfg.oracle.schema;
   const mapa = new Map<number, Linha[]>();
   for (const b of blocos([...new Set(numeros)])) {
     const inn = inNumeros(colunaNumero, b);
-    const linhas = await ctx.oracle.consultar(
+    const linhas = await leitor.consultar(
       `SELECT * FROM ${s}.${view} WHERE ${filtroExtra ? `${filtroExtra} AND ` : ''}${inn.sql}`,
       { ...bindsExtra, ...inn.binds },
     );
@@ -133,6 +140,18 @@ function processarDocumento(ctx: ContextoMovimentos, d: DocumentoMapeado, c: Con
     return;
   }
 
+  // Nota nova pode ainda estar sendo digitada: só entra na fila depois de vir igual em duas
+  // leituras separadas. O pedido já chega liberado (posição L/M) e não precisa disso.
+  if (d.origem === 'NFE' && ctx.cfg.movimentos.estabilidadeNfSeg > 0 && ctx.cfg.modo !== 'simulacao') {
+    const hash = hashConteudo(d.payload);
+    const naFila = fila.ultimaMensagem(d.entidade, d.codigoErp);
+    const jaNaFila = naFila && naFila.operacao === 'upsert' && naFila.hash === hash && !['ENVIADO', 'DESCARTADO'].includes(naFila.estado);
+    if (!jaNaFila && !fila.documentoEstavel(d.entidade, d.codigoErp, hash, ctx.cfg.movimentos.estabilidadeNfSeg * 1000)) {
+      c.emObservacao++;
+      return;
+    }
+  }
+
   const r = fila.enfileirar({
     entidade: d.entidade,
     codigoErp: d.codigoErp,
@@ -151,6 +170,26 @@ function processarDocumento(ctx: ContextoMovimentos, d: DocumentoMapeado, c: Con
     const falta = dependenciasDoPayload(d.entidade, d.payload).some((dep) => !fila.conhecido(dep.entidade, dep.chave));
     if (falta) ctx.anteciparCadastros();
   }
+}
+
+type Lido = { cab: Linha; itens: Linha[] };
+
+/**
+ * Lê cabeçalhos e itens na mesma foto do banco e confere se vieram todos os itens. O que não
+ * bater é lido mais uma vez na hora; se continuar, o documento fica retido com o motivo.
+ */
+async function lerDocumentos(
+  ctx: ContextoMovimentos,
+  ler: (leitor: LeitorErp, numeros: number[] | null) => Promise<Lido[]>,
+  mapear: (l: Lido) => DocumentoMapeado,
+): Promise<DocumentoMapeado[]> {
+  const docs = (await lerNaMesmaFoto(ctx.oracle, (l) => ler(l, null))).map(mapear);
+  const incompletos = docs.filter((d) => d.pendencia?.codigo === 'LEITURA_INCOMPLETA');
+  if (!incompletos.length) return docs;
+  ctx.log.warn('movimento.leitura_incompleta', { quantidade: incompletos.length, exemplos: incompletos.slice(0, 5).map((d) => d.codigoErp) });
+  const denovo = new Map((await lerNaMesmaFoto(ctx.oracle, (l) => ler(l, incompletos.map((d) => d.numero)))).map(mapear).map((d) => [d.codigoErp, d]));
+  // Quem não voltou na segunda leitura saiu da lista (ex.: pedido cancelado): fica para o próximo ciclo.
+  return docs.flatMap((d) => (d.pendencia?.codigo === 'LEITURA_INCOMPLETA' ? [denovo.get(d.codigoErp)].filter((x) => x !== undefined) : [d]));
 }
 
 /** Mudança num documento que o WMS já aceitou: uma pessoa decide (ver cabeçalho). */
@@ -189,23 +228,31 @@ export async function lerPedidos(ctx: ContextoMovimentos): Promise<ContagemMovim
   if (!m.ativo || origens.length === 0 || !m.dataCorte) return c;
   const s = ctx.cfg.oracle.schema;
 
-  const cabecalhos = await ctx.oracle.consultar(
-    `SELECT * FROM ${s}.WMS_CLT_PEDIDOS
-      WHERE ORIGEM IN (${origens.map((_, i) => `:o${i}`).join(', ')})
-        AND DATA_EMISSAO >= TO_DATE(:corte, 'YYYY-MM-DD')
-      ORDER BY PRIORIDADE_WINTHOR, NUMERO`,
-    { ...Object.fromEntries(origens.map((o, i) => [`o${i}`, o])), corte: m.dataCorte },
+  const docs = await lerDocumentos(
+    ctx,
+    async (leitor, numeros) => {
+      const filtro = numeros ? inNumeros('NUMERO', numeros.slice(0, BLOCO_IN)) : { sql: '1 = 1', binds: {} };
+      const cabecalhos = await leitor.consultar(
+        `SELECT * FROM ${s}.WMS_CLT_PEDIDOS
+          WHERE ORIGEM IN (${origens.map((_, i) => `:o${i}`).join(', ')})
+            AND DATA_EMISSAO >= TO_DATE(:corte, 'YYYY-MM-DD')
+            AND ${filtro.sql}
+          ORDER BY PRIORIDADE_WINTHOR, NUMERO`,
+        { ...Object.fromEntries(origens.map((o, i) => [`o${i}`, o])), corte: m.dataCorte, ...filtro.binds },
+      );
+      const lidos: Lido[] = [];
+      for (const origem of origens) {
+        const doTipo = cabecalhos.filter((l) => l.ORIGEM === origem);
+        if (!doTipo.length) continue;
+        const itens = await itensPorNumero(ctx, leitor, 'WMS_CLT_PEDIDOS_ITEM', 'NUMERO', 'ORIGEM = :origem', { origem }, doTipo.map((l) => Number(l.NUMERO)));
+        for (const cab of doTipo) lidos.push({ cab, itens: itens.get(Number(cab.NUMERO)) ?? [] });
+      }
+      return lidos;
+    },
+    (l) => mapearPedido(l.cab, l.itens),
   );
-  if (cabecalhos.length === 0) return c;
-
-  for (const origem of origens) {
-    const doTipo = cabecalhos.filter((l) => l.ORIGEM === origem);
-    if (!doTipo.length) continue;
-    const itens = await itensPorNumero(ctx, 'WMS_CLT_PEDIDOS_ITEM', 'NUMERO', 'ORIGEM = :origem', { origem }, doTipo.map((l) => Number(l.NUMERO)));
-    ctx.fila.emTransacao(() => {
-      for (const cab of doTipo) processarDocumento(ctx, mapearPedido(cab, itens.get(Number(cab.NUMERO)) ?? []), c, PRIORIDADE.PEDIDO);
-    });
-  }
+  if (docs.length === 0) return c;
+  ctx.fila.emTransacao(() => { for (const d of docs) processarDocumento(ctx, d, c, PRIORIDADE.PEDIDO); });
   if (c.novos || c.retidos || c.alteradosAposEnvio) ctx.log.info('movimento.pedidos', { ...c });
   return c;
 }
@@ -237,7 +284,7 @@ export async function acompanharPedidos(ctx: ContextoMovimentos): Promise<Contag
   for (const origem of ['PED', 'REQ']) {
     const daOrigem = [...alvos.entries()].filter(([, a]) => a.origem === origem);
     if (!daOrigem.length) continue;
-    const situacao = await itensPorNumero(ctx, 'WMS_CLT_PEDIDOS_SITUACAO', 'NUMERO', 'ORIGEM = :origem', { origem }, daOrigem.map(([, a]) => a.numero));
+    const situacao = await itensPorNumero(ctx, ctx.oracle, 'WMS_CLT_PEDIDOS_SITUACAO', 'NUMERO', 'ORIGEM = :origem', { origem }, daOrigem.map(([, a]) => a.numero));
 
     // Itens só dos que mudaram de assinatura (evita ler itens de todos a cada ciclo).
     const mudaram: number[] = [];
@@ -245,7 +292,7 @@ export async function acompanharPedidos(ctx: ContextoMovimentos): Promise<Contag
       const sit = situacao.get(a.numero)?.[0];
       if (sit && a.aceito && Number(sit.CANCELADO) !== 1 && String(sit.ASSINATURA_ITENS ?? '') !== (a.assinatura ?? '')) mudaram.push(a.numero);
     }
-    const itens = mudaram.length ? await itensPorNumero(ctx, 'WMS_CLT_PEDIDOS_ITEM', 'NUMERO', 'ORIGEM = :origem', { origem }, mudaram) : new Map<number, Linha[]>();
+    const itens = mudaram.length ? await itensPorNumero(ctx, ctx.oracle, 'WMS_CLT_PEDIDOS_ITEM', 'NUMERO', 'ORIGEM = :origem', { origem }, mudaram) : new Map<number, Linha[]>();
 
     fila.emTransacao(() => {
       for (const [chave, a] of daOrigem) {
@@ -316,37 +363,49 @@ export async function lerNfEntrada(ctx: ContextoMovimentos): Promise<ContagemMov
   sincronizarAcompanhamento(fila, 'documento_entrada');
   fila.encerrarAcompanhamentosAntigos('NFE', m.acompanhamentoNfDias, `fim do acompanhamento (${m.acompanhamentoNfDias} dias)`);
 
-  const janela = await ctx.oracle.consultar(
-    `SELECT * FROM ${s}.WMS_CLT_NFENT
-      WHERE DATA_ENTRADA >= GREATEST(TO_DATE(:corte, 'YYYY-MM-DD'), TRUNC(SYSDATE) - :dias)
-      ORDER BY DATA_ENTRADA, NUMTRANSENT`,
-    { corte: m.dataCorte, dias: m.janelaNfDias },
-  );
-  const naJanela = new Set(janela.map((l) => Number(l.NUMTRANSENT)));
-
   // NFs aceitas que saíram da janela (ou ainda na fila): consulta direta pelo número.
   const acompanhadas = fila.listarAcompanhamento('NFE');
   const emAberto = fila.documentosEmAberto('documento_entrada').map((d) => origemDoCodigo(d.chave)).filter(Boolean) as { numero: number }[];
-  const foraDaJanela = [...new Set([...acompanhadas.map((a) => a.numero), ...emAberto.map((e) => e.numero)])].filter((n) => !naJanela.has(n));
-  const extras = foraDaJanela.length ? [...(await itensPorNumero(ctx, 'WMS_CLT_NFENT', 'NUMTRANSENT', '', {}, foraDaJanela)).values()].flat() : [];
-  const cabecalhos = [...janela, ...extras];
+  const vigiadas = [...new Set([...acompanhadas.map((a) => a.numero), ...emAberto.map((e) => e.numero)])];
 
-  const ativas = cabecalhos.filter((l) => Number(l.CANCELADA) !== 1);
-  const itens = ativas.length ? await itensPorNumero(ctx, 'WMS_CLT_NFENT_ITEM', 'NUMTRANSENT', '', {}, ativas.map((l) => Number(l.NUMTRANSENT))) : new Map<number, Linha[]>();
-  const encontradas = new Set(cabecalhos.map((l) => Number(l.NUMTRANSENT)));
+  let naJanela = new Set<number>();
+  let canceladas: Linha[] = [];
+  let encontradas = new Set<number>();
+  const docs = await lerDocumentos(
+    ctx,
+    async (leitor, numeros) => {
+      const itensDe = async (cabs: Linha[]): Promise<Lido[]> => {
+        if (!cabs.length) return [];
+        const itens = await itensPorNumero(ctx, leitor, 'WMS_CLT_NFENT_ITEM', 'NUMTRANSENT', '', {}, cabs.map((l) => Number(l.NUMTRANSENT)));
+        return cabs.map((cab) => ({ cab, itens: itens.get(Number(cab.NUMTRANSENT)) ?? [] }));
+      };
+      if (numeros) return itensDe([...(await itensPorNumero(ctx, leitor, 'WMS_CLT_NFENT', 'NUMTRANSENT', '', {}, numeros)).values()].flat().filter((l) => Number(l.CANCELADA) !== 1));
+      const janela = await leitor.consultar(
+        `SELECT * FROM ${s}.WMS_CLT_NFENT
+          WHERE DATA_ENTRADA >= GREATEST(TO_DATE(:corte, 'YYYY-MM-DD'), TRUNC(SYSDATE) - :dias)
+          ORDER BY DATA_ENTRADA, NUMTRANSENT`,
+        { corte: m.dataCorte, dias: m.janelaNfDias },
+      );
+      naJanela = new Set(janela.map((l) => Number(l.NUMTRANSENT)));
+      const fora = vigiadas.filter((n) => !naJanela.has(n));
+      const extras = fora.length ? [...(await itensPorNumero(ctx, leitor, 'WMS_CLT_NFENT', 'NUMTRANSENT', '', {}, fora)).values()].flat() : [];
+      const cabecalhos = [...janela, ...extras];
+      encontradas = new Set(cabecalhos.map((l) => Number(l.NUMTRANSENT)));
+      canceladas = cabecalhos.filter((l) => Number(l.CANCELADA) === 1);
+      // Fora da janela só interessa o cancelamento; não reenvia nem compara conteúdo.
+      return itensDe(janela.filter((l) => Number(l.CANCELADA) !== 1));
+    },
+    (l) => mapearNfEntrada(l.cab, l.itens),
+  );
 
   fila.emTransacao(() => {
-    for (const cab of cabecalhos) {
+    for (const cab of canceladas) {
       const chave = String(cab.CODIGO_ERP ?? '');
-      if (Number(cab.CANCELADA) === 1) {
-        c.lidos++;
-        if (fila.conhecido('documento_entrada', chave)) cancelar(ctx, 'documento_entrada', chave, 'NF cancelada no Winthor', c);
-        continue;
-      }
-      // Fora da janela só interessa o cancelamento; não reenvia nem compara conteúdo.
-      if (!naJanela.has(Number(cab.NUMTRANSENT))) continue;
-      processarDocumento(ctx, mapearNfEntrada(cab, itens.get(Number(cab.NUMTRANSENT)) ?? []), c, PRIORIDADE.NF_ENTRADA);
+      c.lidos++;
+      fila.esquecerObservacao('documento_entrada', chave);
+      if (fila.conhecido('documento_entrada', chave)) cancelar(ctx, 'documento_entrada', chave, 'NF cancelada no Winthor', c);
     }
+    for (const d of docs) processarDocumento(ctx, d, c, PRIORIDADE.NF_ENTRADA);
     // Acompanhadas que sumiram do Winthor (NF excluída): dois ciclos e cancela.
     for (const a of acompanhadas) {
       if (encontradas.has(a.numero)) {

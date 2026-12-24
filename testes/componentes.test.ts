@@ -1,5 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { NOME_SERVICO, sidDoServico } from '../motor/windows.js';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -316,7 +317,9 @@ function recursosFalsos(o: { dpapi?: boolean; guid?: string | null; sid?: string
   return rec;
 }
 
-test('cofre Windows com PowerShell: usa DPAPI e restringe a Administradores, SYSTEM e o usuário', () => {
+test('cofre Windows com PowerShell: usa DPAPI e restringe a Administradores, SYSTEM, a conta do serviço e o usuário', () => {
+  // SID publicado pela Microsoft para o serviço TrustedInstaller: prova que a conta do serviço é calculada certo.
+  assert.equal(sidDoServico('TrustedInstaller'), 'S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464');
   const pasta = pastaTemp('cofre-win-');
   try {
     const arq = join(pasta, 'segredos.dat');
@@ -324,7 +327,7 @@ test('cofre Windows com PowerShell: usa DPAPI e restringe a Administradores, SYS
     const r = gravarSegredos(arq, { oracleSenha: 's', apiKey: 'k' }, { plataforma: 'win32', recursos: rec });
     assert.equal(r.metodo, 'dpapi-maquina');
     assert.deepEqual(r.avisos, []);
-    assert.deepEqual(rec.acl, [{ caminho: arq, sids: ['S-1-5-32-544', 'S-1-5-18', 'S-1-5-21-111-222-333-1001'] }]);
+    assert.deepEqual(rec.acl, [{ caminho: arq, sids: ['S-1-5-32-544', 'S-1-5-18', sidDoServico(NOME_SERVICO), 'S-1-5-21-111-222-333-1001'] }]);
     assert.deepEqual(lerSegredos(arq, { plataforma: 'win32', recursos: rec }), { oracleSenha: 's', apiKey: 'k' });
   } finally {
     rmSync(pasta, { recursive: true, force: true });

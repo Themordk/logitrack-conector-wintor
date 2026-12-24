@@ -13,26 +13,36 @@
  *   conector avisos              avisos de saneamento de cadastro
  *   conector exportar-csv        planilhas para o cliente conferir os dados
  *   conector reenviar            reenvia registros já aceitos (ex.: depois de ajuste no WMS)
+ *   conector status, gerar-sql, autoteste, importar-04, instalar-servico, remover-servico
  *   conector versao
  *
- * Opção comum: --config <arquivo>  (padrão: config/conector.json)
+ * Opção comum: --config <arquivo>  (padrão: a pasta de dados; em desenvolvimento, config/conector.json)
  */
 import { userInfo } from 'node:os';
 import { createInterface } from 'node:readline';
-import { carregarConfig, ErroConfig, type ConfigConector } from '../motor/config.js';
+import { carregarConfig, ErroConfig, PORTA_API_LOCAL, type ConfigConector } from '../motor/config.js';
 import { gravarSegredos, lerSegredos } from '../motor/cofre.js';
 import { ehEntidade } from '../motor/contrato.js';
 import { executarDiagnostico, formatarDiagnostico } from '../winthor/diagnostico.js';
 import { descreverErro } from '../motor/erros.js';
 import { VERSAO_CONECTOR } from '../motor/envio/transporte.js';
-import { Fila } from '../motor/fila/fila.js';
-import { montarConector } from '../motor/servico.js';
+import type { Fila } from '../motor/fila/fila.js';
+import { abrirFilaCifrada } from '../motor/servico.js';
+import { criarLogger, loggerSilencioso } from '../motor/log.js';
+import { aplicarFuso } from '../motor/fuso.js';
+import { caminhoConfig, caminhoToken, pastaDados } from '../motor/caminhos.js';
+import { montarConector } from '../winthor/montagem.js';
+import { gerarScripts } from '../winthor/sql.js';
+import { autoteste } from './autoteste.js';
+import { hospedar } from './hospedeiro.js';
+import { importarInstalacaoAntiga } from './importacao.js';
+import { instalarServico, protegerPastaDados, removerServico } from './instalacao.js';
 import { lerCadastros, type ContagemEntidade } from '../winthor/leitores/cadastros.js';
-import { tarefaCadastros, tarefasMovimentos } from '../winthor/leitores/tarefas.js';
 import { acompanharPedidos, lerNfEntrada, lerPedidos, type ContagemMovimentos } from '../winthor/leitores/movimentos.js';
 import { ENTIDADES_CADASTRO, exportarCsv } from '../winthor/exportar.js';
 import { FonteOracle } from '../winthor/oracle/fonte.js';
-import { join } from 'node:path';
+import { existsSync, readFileSync } from 'node:fs';
+import { join, resolve } from 'node:path';
 
 type Opcoes = Record<string, string | true>;
 
@@ -59,8 +69,14 @@ function texto(op: Opcoes, nome: string): string | undefined {
   return typeof v === 'string' ? v : undefined;
 }
 
+function caminhoDaConfig(op: Opcoes): string {
+  return resolve(texto(op, 'config') ?? caminhoConfig());
+}
+
 function config(op: Opcoes): ConfigConector {
-  return carregarConfig(texto(op, 'config') ?? 'config/conector.json');
+  const cfg = carregarConfig(caminhoDaConfig(op));
+  aplicarFuso(cfg.fuso);
+  return cfg;
 }
 
 /** Leitor de linhas compartilhado para entrada sem terminal (ex.: respostas enviadas por script). */
@@ -151,28 +167,73 @@ async function cmdDiagnostico(op: Opcoes): Promise<number> {
 }
 
 async function cmdServico(op: Opcoes): Promise<number> {
-  const cfg = config(op);
-  const movimentos = tarefasMovimentos(cfg);
-  const conector = montarConector(cfg, { console: true, tarefas: [tarefaCadastros(), ...movimentos] });
-  conector.iniciar();
-  conector.log.info('servico.aguardando', {
-    mensagem: movimentos.length
-      ? `Cadastros a cada 15 min; movimentos desde ${cfg.movimentos.dataCorte}: ${movimentos.map((t) => t.nome).join(', ')}.`
-      : 'Cadastros a cada 15 min. Movimentos desligados ("movimentos.ativo": false).',
-  });
+  const caminho = caminhoDaConfig(op);
+  const pasta = texto(op, 'pasta') ?? pastaDados();
+  // Sem configuração ainda não há pasta de log escolhida: usa a padrão.
+  const log = criarLogger({ pasta: join(pasta, 'logs'), nivel: 'info', console: op.console === true });
+  const h = await hospedar({ caminhoConfig: caminho, pasta, log, montagem: { console: op.console === true } });
   await new Promise<void>((resolver) => {
     let encerrando = false;
     const encerrar = (sinal: string) => {
       if (encerrando) return;
       encerrando = true;
-      conector.log.info('servico.encerrando', { sinal });
-      void conector.parar().finally(() => resolver());
+      log.info('servico.encerrando', { sinal });
+      void h.parar().finally(() => resolver());
     };
     process.on('SIGINT', () => encerrar('SIGINT'));
     process.on('SIGTERM', () => encerrar('SIGTERM'));
     process.on('SIGBREAK', () => encerrar('SIGBREAK'));
   });
   return 0;
+}
+
+async function cmdStatus(op: Opcoes): Promise<number> {
+  const pasta = texto(op, 'pasta') ?? pastaDados();
+  const porta = Number(texto(op, 'porta') ?? (existsSync(caminhoDaConfig(op)) ? config(op).apiLocal.porta : PORTA_API_LOCAL));
+  let r: Record<string, any>;
+  try {
+    const token = readFileSync(caminhoToken(pasta), 'utf8').trim();
+    r = (await (await fetch(`http://127.0.0.1:${porta}/v1/status`, { headers: { 'x-lt-token': token }, signal: AbortSignal.timeout(10_000) })).json()) as Record<string, any>;
+  } catch (e) {
+    console.error(`O serviço não respondeu na porta ${porta}: ${(e as Error).message}`);
+    return 1;
+  }
+  if (op.json) console.log(JSON.stringify(r, null, 2));
+  else {
+    console.log(`Conector ${r.versao} · ${r.fase}${r.mensagem ? ` · ${r.mensagem}` : ''}`);
+    if (r.fila) console.log(`Fila: ${r.fila.aguardando} aguardando · ${r.fila.emQuarentena} em quarentena · ${r.fila.pendencias} pendências`);
+    if (r.rotinas) console.table(r.rotinas.map((x: any) => ({ rotina: x.titulo, pausada: x.pausada, erro: x.erro ?? '' })));
+  }
+  return 0;
+}
+
+function cmdAutoteste(op: Opcoes): number {
+  const itens = autoteste();
+  if (op.json) console.log(JSON.stringify(itens, null, 2));
+  else for (const i of itens) console.log(`${i.ok ? '[ OK  ]' : '[FALHA]'} ${i.item}: ${i.detalhe}`);
+  return itens.every((i) => i.ok) ? 0 : 1;
+}
+
+function cmdGerarSql(op: Opcoes): number {
+  const temConfig = existsSync(caminhoDaConfig(op));
+  const esquema = texto(op, 'esquema') ?? (temConfig ? config(op).oracle.schema : undefined);
+  const filial = texto(op, 'filial') ?? (temConfig ? config(op).oracle.filial : undefined);
+  if (!esquema || !filial) {
+    console.error('Informe --esquema (dono das tabelas do Winthor) e --filial.');
+    return 2;
+  }
+  const arquivos = gerarScripts(texto(op, 'pasta') ?? 'scripts-oracle', { esquema, filial });
+  console.log(`Scripts para o responsável pelo banco (esquema ${esquema.toUpperCase()}, filial ${filial}):`);
+  for (const a of arquivos) console.log(`  ${a}`);
+  return 0;
+}
+
+function cmdImportar(op: Opcoes): number {
+  protegerPastaDados(pastaDados());
+  const r = importarInstalacaoAntiga({ origem: texto(op, 'pasta'), destino: pastaDados() });
+  console.log(op.json ? JSON.stringify(r) : r.mensagem);
+  // Não achar ou já estar configurado é normal numa instalação; só o antigo aberto pede ação.
+  return r.codigo === 'ANTIGO_RODANDO' || r.codigo === 'VARIAS_ENCONTRADAS' ? 3 : 0;
 }
 
 async function cmdEnviarPendentes(op: Opcoes): Promise<number> {
@@ -189,8 +250,7 @@ async function cmdEnviarPendentes(op: Opcoes): Promise<number> {
 }
 
 function abrirFila(op: Opcoes): Fila {
-  const cfg = config(op);
-  return new Fila(cfg.fila.arquivo);
+  return abrirFilaCifrada(config(op), loggerSilencioso).fila;
 }
 
 function cmdFila(op: Opcoes): number {
@@ -452,7 +512,7 @@ function cmdAvisos(op: Opcoes): number {
 
 function cmdExportarCsv(op: Opcoes): number {
   const cfg = config(op);
-  const fila = new Fila(cfg.fila.arquivo);
+  const fila = abrirFilaCifrada(cfg, loggerSilencioso).fila;
   try {
     const pasta = texto(op, 'pasta') ?? join(cfg.simulacao.pastaSaida, `conferencia-${carimbo()}`);
     const arquivos = exportarCsv(fila, pasta);
@@ -509,9 +569,16 @@ Comandos:
                                   documentos que pedem uma pessoa (retidos, alterados, não marcados)
   marcacoes [--reavaliar WTH-PED-n | --reavaliar --todas] [--json]
                                   pedidos aceitos pelo WMS e não marcados no Winthor
+  status [--json]                 pergunta ao serviço como ele está
+  gerar-sql [--esquema E] [--filial N] [--pasta P]
+                                  scripts do Oracle prontos para este cliente
+  autoteste [--json]              confere se o programa funciona neste computador
+  importar-04 [--pasta P]         traz a configuração e a fila da instalação manual 0.4
+  instalar-servico | remover-servico
+                                  registro no Windows (usado pelo instalador)
   versao
 
-Opção comum: --config <arquivo>   (padrão: config/conector.json)`);
+Opção comum: --config <arquivo>   (padrão: ${caminhoConfig()})`);
   return 0;
 }
 
@@ -532,6 +599,12 @@ async function principal(): Promise<number> {
     case 'carga-movimentos': return cmdCargaMovimentos(op);
     case 'pendencias': return cmdPendencias(op);
     case 'marcacoes': return cmdMarcacoes(op);
+    case 'status': return cmdStatus(op);
+    case 'autoteste': return cmdAutoteste(op);
+    case 'gerar-sql': return cmdGerarSql(op);
+    case 'importar-04': return cmdImportar(op);
+    case 'instalar-servico': instalarServico(); console.log('Serviço registrado e iniciado.'); return 0;
+    case 'remover-servico': removerServico(); console.log('Serviço removido.'); return 0;
     case 'versao': console.log(VERSAO_CONECTOR); return 0;
     default: return ajuda();
   }

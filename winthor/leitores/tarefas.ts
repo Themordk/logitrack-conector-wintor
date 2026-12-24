@@ -1,18 +1,27 @@
 /** Tarefas periódicas registradas no serviço. */
 import type { ConfigConector } from '../../motor/config.js';
-import type { Tarefa } from '../../motor/servico.js';
+import type { Tarefa as TarefaErp } from '../../motor/servico.js';
+import type { FonteDados } from '../oracle/fonte.js';
 import { lerCadastros } from './cadastros.js';
 import { acompanharPedidos, lerNfEntrada, lerPedidos } from './movimentos.js';
+
+type Tarefa = TarefaErp<FonteDados>;
 
 /** Cadastros: tipos, rotas, grupos, parceiros e produtos com embalagens. */
 export function tarefaCadastros(intervaloMs = 15 * 60_000): Tarefa {
   return {
     nome: 'cadastros',
+    titulo: 'Cadastros',
     intervaloMs,
     async executar(ctx) {
       await lerCadastros({ fila: ctx.fila, oracle: ctx.oracle, log: ctx.log, cfg: ctx.cfg, origem: 'servico' });
     },
   };
+}
+
+/** Todas as rotinas da configuração. */
+export function tarefasWinthor(cfg: ConfigConector): Tarefa[] {
+  return [tarefaCadastros(cfg.cadastros.intervaloMin * 60_000), ...tarefasMovimentos(cfg)];
 }
 
 /** Movimentos (E4). Só entram no serviço com "movimentos.ativo": true. */
@@ -25,11 +34,19 @@ export function tarefasMovimentos(cfg: ConfigConector): Tarefa[] {
   });
   const tarefas: Tarefa[] = [];
   if (m.pedidos || m.requisicoes) {
-    tarefas.push({ nome: 'pedidos', intervaloMs: m.intervaloPedidosSeg * 1000, executar: async (ctx) => void (await lerPedidos(contexto(ctx))) });
-    tarefas.push({ nome: 'situacao-pedidos', intervaloMs: m.intervaloSituacaoSeg * 1000, executar: async (ctx) => void (await acompanharPedidos(contexto(ctx))) });
+    tarefas.push({ nome: 'pedidos', titulo: 'Pedidos e requisições', intervaloMs: m.intervaloPedidosSeg * 1000, executar: async (ctx) => void (await lerPedidos(contexto(ctx))) });
+    tarefas.push({ nome: 'situacao-pedidos', titulo: 'Cancelamento e mudança de pedidos', intervaloMs: m.intervaloSituacaoSeg * 1000, executar: async (ctx) => void (await acompanharPedidos(contexto(ctx))) });
   }
   if (m.nfEntrada) {
-    tarefas.push({ nome: 'nf-entrada', intervaloMs: m.intervaloNfSeg * 1000, executar: async (ctx) => void (await lerNfEntrada(contexto(ctx))) });
+    tarefas.push({
+      nome: 'nf-entrada', titulo: 'Notas de entrada', intervaloMs: m.intervaloNfSeg * 1000,
+      async executar(ctx) {
+        const c = await lerNfEntrada(contexto(ctx));
+        // A segunda leitura de uma nota nova não espera um intervalo longo escolhido pelo cliente.
+        const espera = m.estabilidadeNfSeg * 1000 + 1_000;
+        if (c.emObservacao > 0 && espera < m.intervaloNfSeg * 1000) ctx.anteciparTarefa('nf-entrada', espera);
+      },
+    });
   }
   return tarefas;
 }

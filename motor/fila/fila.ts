@@ -20,7 +20,8 @@ import { mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { calcularEspera } from '../backoff.js';
 import { dependenciasDoPayload, ENTIDADES, PRIORIDADE, type Entidade, type Operacao } from '../contrato.js';
-import { descreverErro } from '../erros.js';
+import { SEM_CIFRA, PREFIXO_CIFRA, type Cifra } from '../cifra.js';
+import { descreverErro, FALHAS_DE_DISPONIBILIDADE } from '../erros.js';
 import { hashConteudo } from '../util.js';
 
 export type Estado =
@@ -70,6 +71,13 @@ export interface Mensagem {
   criado_em: number;
   atualizado_em: number;
   enviado_em: number | null;
+  /** Lido de volta no LogiTrack e igual ao enviado. */
+  conferido_em: number | null;
+  /** Itens que o LogiTrack disse ter gravado na resposta do envio. */
+  itens_gravados: number | null;
+  /** Falhas ocorridas com o LogiTrack comprovadamente no ar (ver marcarRetentativa). */
+  falhas_no_ar: number;
+  ultima_falha_em: number | null;
 }
 
 export interface EntradaUpsert {
@@ -105,9 +113,24 @@ export interface OpcoesFila {
   aleatorio?: () => number;
   dependenciaTimeoutMs?: number;
   retentativaMaxMs?: number;
+  /** Cifra do conteúdo em disco. Padrão: sem cifra (testes). */
+  cifra?: Cifra;
 }
 
-const SCHEMA_VERSAO = 3;
+/** Fila criada por um conector mais novo: não abrir (nem "recuperar") com este. */
+export class ErroVersaoFila extends Error {}
+
+const SCHEMA_VERSAO = 4;
+/** Falhas com o LogiTrack no ar antes de desistir de um item que já passou do prazo. */
+const FALHAS_NO_AR_PARA_PARAR = 10;
+
+/** v4: colunas novas em tabelas que já existem nas filas da 0.4. */
+const COLUNAS_V4: [string, string][] = [
+  ['conferido_em', 'INTEGER'],
+  ['itens_gravados', 'INTEGER'],
+  ['falhas_no_ar', 'INTEGER NOT NULL DEFAULT 0'],
+  ['ultima_falha_em', 'INTEGER'],
+];
 
 const DDL = `
 CREATE TABLE IF NOT EXISTS meta (chave TEXT PRIMARY KEY, valor TEXT);
@@ -221,6 +244,15 @@ CREATE TABLE IF NOT EXISTS pendencia (
 );
 CREATE INDEX IF NOT EXISTS ix_pendencia_aberta ON pendencia (resolvido_em, entidade);
 
+-- v4: nota vista no Winthor e ainda não enviada: só sai depois de vir igual em duas leituras.
+CREATE TABLE IF NOT EXISTS observacao (
+  entidade TEXT    NOT NULL,
+  chave    TEXT    NOT NULL,
+  hash     TEXT    NOT NULL,
+  visto_em INTEGER NOT NULL,
+  PRIMARY KEY (entidade, chave)
+);
+
 -- Auditoria de toda ação manual (reprocessar, descartar).
 CREATE TABLE IF NOT EXISTS operacao_manual (
   id        INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -251,10 +283,19 @@ const ANTERIOR_ABERTA = `EXISTS (
 
 export class Fila {
   readonly db: DatabaseSync;
+  /**
+   * Instruções SQL compiladas uma vez e reaproveitadas (o node:sqlite não guarda cache).
+   * Na carga inicial são dezenas de milhares de execuções das mesmas instruções.
+   */
+  private readonly instrucoes = new Map<string, StatementSync>();
+
   private readonly relogio: () => number;
   private readonly aleatorio: () => number;
   private readonly dependenciaTimeoutMs: number;
   private readonly retentativaMaxMs: number;
+  private readonly cifra: Cifra;
+  /** Última vez que o LogiTrack aceitou alguma coisa: prova de que estava no ar. */
+  private ultimoSucessoEm = 0;
 
   constructor(arquivo: string, op: OpcoesFila = {}) {
     if (arquivo !== ':memory:') mkdirSync(dirname(arquivo), { recursive: true });
@@ -263,22 +304,89 @@ export class Fila {
     this.aleatorio = op.aleatorio ?? Math.random;
     this.dependenciaTimeoutMs = op.dependenciaTimeoutMs ?? 2 * 3_600_000;
     this.retentativaMaxMs = op.retentativaMaxMs ?? 24 * 3_600_000;
+    this.cifra = op.cifra ?? SEM_CIFRA;
     this.db.exec(`
       PRAGMA journal_mode = WAL;
       PRAGMA synchronous = FULL;
       PRAGMA foreign_keys = ON;
       PRAGMA busy_timeout = 5000;
+      PRAGMA secure_delete = ON;
     `);
-    this.db.exec(DDL);
-    const versao = this.sql(`SELECT valor FROM meta WHERE chave = 'schema_versao'`).get() as { valor: string } | undefined;
-    if (!versao) {
-      this.sql(`INSERT INTO meta (chave, valor) VALUES ('schema_versao', ?)`).run(String(SCHEMA_VERSAO));
-    } else if (Number(versao.valor) > SCHEMA_VERSAO) {
-      throw new Error(`A fila foi criada por uma versão mais nova do conector (schema ${versao.valor}).`);
-    } else if (Number(versao.valor) < SCHEMA_VERSAO) {
-      // As mudanças de schema são aditivas (CREATE ... IF NOT EXISTS acima).
-      this.sql(`UPDATE meta SET valor = ? WHERE chave = 'schema_versao'`).run(String(SCHEMA_VERSAO));
+    try {
+      this.prepararSchema();
+      if (op.cifra) this.cifrarConteudoAntigo();
+      this.ultimoSucessoEm = Number((this.sql(`SELECT MAX(enviado_em) AS t FROM registro`).get() as { t: number | null }).t ?? 0);
+    } catch (e) {
+      this.instrucoes.clear();
+      this.db.close();
+      throw e;
     }
+  }
+
+  private prepararSchema(): void {
+    const temMeta = this.db.prepare(`SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'meta'`).get();
+    const versao = temMeta ? (this.db.prepare(`SELECT valor FROM meta WHERE chave = 'schema_versao'`).get() as { valor: string } | undefined) : undefined;
+    if (versao && Number(versao.valor) > SCHEMA_VERSAO) {
+      throw new ErroVersaoFila(`A fila foi criada por uma versão mais nova do conector (schema ${versao.valor}).`);
+    }
+    this.transacao(() => {
+      this.db.exec(DDL);
+      const existentes = new Set((this.db.prepare(`PRAGMA table_info(mensagem)`).all() as { name: string }[]).map((c) => c.name));
+      for (const [nome, tipo] of COLUNAS_V4) if (!existentes.has(nome)) this.db.exec(`ALTER TABLE mensagem ADD COLUMN ${nome} ${tipo}`);
+      this.db.prepare(`INSERT INTO meta (chave, valor) VALUES ('schema_versao', ?) ON CONFLICT (chave) DO UPDATE SET valor = excluded.valor`).run(String(SCHEMA_VERSAO));
+    });
+  }
+
+  /** Fila vinda da 0.4 (conteúdo em texto): cifra tudo uma vez e regrava o arquivo sem sobras. */
+  private cifrarConteudoAntigo(): void {
+    let total = 0;
+    for (const tabela of ['mensagem', 'acompanhamento']) {
+      const ler = this.db.prepare(`SELECT rowid AS r, payload FROM ${tabela} WHERE payload IS NOT NULL AND substr(payload, 1, ${PREFIXO_CIFRA.length}) <> '${PREFIXO_CIFRA}' LIMIT 1000`);
+      const gravar = this.db.prepare(`UPDATE ${tabela} SET payload = ? WHERE rowid = ?`);
+      for (;;) {
+        const linhas = ler.all() as { r: number; payload: string }[];
+        if (!linhas.length) break;
+        this.transacao(() => { for (const l of linhas) gravar.run(this.cifra.cifrar(l.payload), l.r); });
+        total += linhas.length;
+      }
+    }
+    if (total) this.db.exec('VACUUM; PRAGMA wal_checkpoint(TRUNCATE);');
+  }
+
+  /** Mensagem como o resto do programa espera: com o conteúdo aberto. */
+  private aberta(l: unknown): Mensagem {
+    const m = l as Mensagem;
+    if (typeof m.payload === 'string') {
+      try {
+        m.payload = this.cifra.abrir(m.payload);
+      } catch (e) {
+        // Não derruba a fila por causa de uma linha: quem usar vê que não é JSON e separa o item.
+        m.payload = `[conteúdo ilegível: ${(e as Error).message}]`;
+      }
+    }
+    return m;
+  }
+
+  private abertaOuNada(l: unknown): Mensagem | undefined {
+    return l === undefined ? undefined : this.aberta(l);
+  }
+
+  private json(payload: string): Record<string, unknown> {
+    return JSON.parse(this.cifra.abrir(payload)) as Record<string, unknown>;
+  }
+
+  /** Valores soltos (ex.: rotinas pausadas, data da última cópia). */
+  lerMeta(chave: string): string | null {
+    return (this.sql(`SELECT valor FROM meta WHERE chave = ?`).get(chave) as { valor: string } | undefined)?.valor ?? null;
+  }
+
+  gravarMeta(chave: string, valor: string): void {
+    this.sql(`INSERT INTO meta (chave, valor) VALUES (?, ?) ON CONFLICT (chave) DO UPDATE SET valor = excluded.valor`).run(chave, valor);
+  }
+
+  /** Cópia completa e consistente do arquivo (a fila continua em uso). */
+  copiarPara(destino: string): void {
+    this.db.exec(`VACUUM INTO '${destino.replace(/'/g, "''")}'`);
   }
 
   fechar(): void {
@@ -286,11 +394,7 @@ export class Fila {
     this.db.close();
   }
 
-  /**
-   * Instruções SQL compiladas uma vez e reaproveitadas (o node:sqlite não guarda cache).
-   * Na carga inicial são dezenas de milhares de execuções das mesmas instruções.
-   */
-  private readonly instrucoes = new Map<string, StatementSync>();
+  private profundidadeTransacao = 0;
 
   /** Entrou ou voltou algo na fila desde a última avaliação completa de dependências. */
   private filaMudou = true;
@@ -305,8 +409,6 @@ export class Fila {
     }
     return st;
   }
-
-  private profundidadeTransacao = 0;
 
   /**
    * Transação reentrante: chamadas aninhadas participam da transação de fora.
@@ -356,8 +458,7 @@ export class Fila {
 
   /** Última mensagem (qualquer estado) de um registro. */
   ultimaMensagem(entidade: Entidade, chave: string): Mensagem | undefined {
-    return this.sql(`SELECT * FROM mensagem WHERE entidade = ? AND chave = ? ORDER BY id DESC LIMIT 1`)
-      .get(entidade, chave) as unknown as Mensagem | undefined;
+    return this.abertaOuNada(this.sql(`SELECT * FROM mensagem WHERE entidade = ? AND chave = ? ORDER BY id DESC LIMIT 1`).get(entidade, chave));
   }
 
   /** Documentos com envio (upsert) ainda não finalizado: precisam ser vigiados no Winthor também. */
@@ -375,7 +476,7 @@ export class Fila {
   }
 
   obter(id: number): Mensagem | undefined {
-    return this.sql(`SELECT * FROM mensagem WHERE id = ?`).get(id) as unknown as Mensagem | undefined;
+    return this.abertaOuNada(this.sql(`SELECT * FROM mensagem WHERE id = ?`).get(id));
   }
 
   /** Última mensagem não finalizada da chave (qualquer operação). */
@@ -423,7 +524,7 @@ export class Fila {
     const def = ENTIDADES[e.entidade];
     if (!def) throw new Error(`Entidade desconhecida: ${String(e.entidade)}`);
     const chave = e.chave ?? e.codigoErp;
-    const payload = JSON.stringify(e.payload);
+    const payload = this.cifra.cifrar(JSON.stringify(e.payload));
     const hash = hashConteudo(e.payload);
     const prioridade = e.prioridade ?? def.prioridadePadrao;
     const agora = this.relogio();
@@ -451,6 +552,7 @@ export class Fila {
             `UPDATE mensagem SET payload = ?, hash = ?, linhas = ?, prioridade = MIN(prioridade, ?),
                     estado = 'PENDENTE', tentativas = 0, proxima_tentativa_em = 0, primeira_falha_em = NULL,
                     aguardando_desde = NULL, erro_codigo = NULL, erro_mensagem = NULL, http_status = NULL,
+                    falhas_no_ar = 0, ultima_falha_em = NULL,
                     origem = COALESCE(?, origem), atualizado_em = ?
               WHERE id = ?`,
           )
@@ -512,7 +614,7 @@ export class Fila {
                                  origem, criado_em, atualizado_em)
            VALUES (?, ?, ?, 'cancelar', ?, ?, ?, 'PENDENTE', ?, ?, ?)`,
         )
-        .run(e.entidade, chave, e.codigoErp, JSON.stringify(payload), hashConteudo(payload),
+        .run(e.entidade, chave, e.codigoErp, this.cifra.cifrar(JSON.stringify(payload)), hashConteudo(payload),
           e.prioridade ?? PRIORIDADE.CANCELAMENTO, e.origem ?? null, agora, agora);
       return 'novo';
     });
@@ -637,7 +739,7 @@ export class Fila {
         const marcar = this.sql(`UPDATE mensagem SET estado = 'ENVIANDO', atualizado_em = ? WHERE id = ?`);
         for (const m of lote) marcar.run(agora, m.id);
       }
-      return lote.map((m) => ({ ...m, estado: 'ENVIANDO' as Estado }));
+      return lote.map((m) => ({ ...this.aberta(m), estado: 'ENVIANDO' as Estado }));
     });
   }
 
@@ -650,20 +752,22 @@ export class Fila {
       requestId: string;
       requestIdGateway?: string | null;
       posProcessamento?: boolean;
+      itensGravados?: number | null;
     },
   ): void {
     const agora = this.relogio();
+    this.ultimoSucessoEm = agora;
     this.transacao(() => {
       const m = this.obter(id);
       if (!m) return;
       this.sql(
           `UPDATE mensagem SET estado = 'ENVIADO', tentativas = tentativas + 1, id_logitrack = ?, status_resposta = ?,
                   aviso = ?, request_id = ?, request_id_gateway = ?, erro_codigo = NULL, erro_mensagem = NULL,
-                  http_status = NULL, pos_pendente = ?, enviado_em = ?, atualizado_em = ?
+                  http_status = NULL, pos_pendente = ?, itens_gravados = ?, conferido_em = NULL, enviado_em = ?, atualizado_em = ?
             WHERE id = ?`,
         )
         .run(r.idLogitrack ?? null, r.statusResposta, r.aviso ?? null, r.requestId, r.requestIdGateway ?? null,
-          r.posProcessamento ? 1 : 0, agora, agora, id);
+          r.posProcessamento ? 1 : 0, r.itensGravados ?? null, agora, agora, id);
       if (m.operacao === 'upsert') {
         this.sql(
             `INSERT INTO registro (entidade, chave, codigo_erp, hash, id_logitrack, status_resposta, request_id, enviado_em, cancelado_em)
@@ -695,6 +799,10 @@ export class Fila {
   /**
    * Falha temporária: agenda nova tentativa com espera crescente. Depois de
    * `retentativaMaxMs` falhando, vai para quarentena (RETENTATIVAS_ESGOTADAS).
+   *
+   * Tempo de queda não conta: se a falha é de rede ou do servidor, o item só para quando o
+   * LogiTrack esteve no ar entre as tentativas (aceitou outros itens) e este continuou
+   * falhando. Uma queda de três dias termina com tudo voltando sozinho.
    */
   marcarRetentativa(
     id: number,
@@ -704,7 +812,11 @@ export class Fila {
     const m = this.obter(id);
     if (!m) return 'RETENTATIVA';
     const primeira = m.primeira_falha_em ?? agora;
-    if (agora - primeira >= this.retentativaMaxMs) {
+    const noAr = m.ultima_falha_em !== null && this.ultimoSucessoEm > m.ultima_falha_em;
+    const falhasNoAr = m.falhas_no_ar + (noAr ? 1 : 0);
+    const esgotou = agora - primeira >= this.retentativaMaxMs
+      && (!FALHAS_DE_DISPONIBILIDADE.has(f.codigo) || falhasNoAr >= FALHAS_NO_AR_PARA_PARAR);
+    if (esgotou) {
       this.marcarQuarentena(id, {
         codigo: 'RETENTATIVAS_ESGOTADAS',
         mensagem: `${descreverErro('RETENTATIVAS_ESGOTADAS').mensagem} Último erro: ${f.codigo} - ${f.mensagem}`,
@@ -718,10 +830,11 @@ export class Fila {
     const espera = Math.max(calcularEspera(tentativas, this.aleatorio), f.retryAfterMs ?? 0);
     this.sql(
         `UPDATE mensagem SET estado = 'RETENTATIVA', tentativas = ?, proxima_tentativa_em = ?, primeira_falha_em = ?,
+                falhas_no_ar = ?, ultima_falha_em = ?,
                 erro_codigo = ?, erro_mensagem = ?, http_status = ?, request_id = COALESCE(?, request_id), atualizado_em = ?
           WHERE id = ?`,
       )
-      .run(tentativas, agora + espera, primeira, f.codigo, f.mensagem.slice(0, 1900), f.http ?? null, f.requestId ?? null, agora, id);
+      .run(tentativas, agora + espera, primeira, falhasNoAr, agora, f.codigo, f.mensagem.slice(0, 1900), f.http ?? null, f.requestId ?? null, agora, id);
     return 'RETENTATIVA';
   }
 
@@ -739,6 +852,12 @@ export class Fila {
       .run(f.contarTentativa === false ? 0 : 1, f.codigo, f.mensagem.slice(0, 1900), f.http ?? null, f.requestId ?? null, agora, id);
   }
 
+  /** Tira da fila sem enviar (o registro volta na próxima leitura do ERP). */
+  descartar(id: number, codigo: string, mensagem: string): void {
+    this.sql(`UPDATE mensagem SET estado = 'DESCARTADO', erro_codigo = ?, erro_mensagem = ?, atualizado_em = ? WHERE id = ?`)
+      .run(codigo, mensagem.slice(0, 1900), this.relogio(), id);
+  }
+
   /** Devolve à fila sem contar tentativa (lote grande demais, chave recusada, parada do serviço). */
   devolverSemContar(ids: number[], atrasoMs = 0): void {
     const agora = this.relogio();
@@ -748,12 +867,53 @@ export class Fila {
     for (const id of ids) st.run(agora + atrasoMs, agora, id);
   }
 
+  /** O documento foi lido de volta no LogiTrack e está igual ao enviado. */
+  marcarConferido(id: number): void {
+    this.sql(`UPDATE mensagem SET conferido_em = ?, atualizado_em = ? WHERE id = ?`).run(this.relogio(), this.relogio(), id);
+  }
+
+  /** id no LogiTrack -> nosso código, para os cadastros informados (o WMS devolve itens de NF pelo id do produto). */
+  chavesPorIdLogitrack(entidade: Entidade, chaves: Iterable<string>): Map<string, string> {
+    const mapa = new Map<string, string>();
+    const st = this.sql(`SELECT id_logitrack FROM registro WHERE entidade = ? AND chave = ?`);
+    for (const c of chaves) {
+      const r = st.get(entidade, c) as { id_logitrack: string | null } | undefined;
+      if (r?.id_logitrack) mapa.set(r.id_logitrack, c);
+    }
+    return mapa;
+  }
+
+  /**
+   * Documento ainda não enviado: true quando já foi visto com ESTE conteúdo há pelo menos
+   * `minimoMs`. Conteúdo diferente recomeça a contagem (nota ainda sendo digitada).
+   */
+  documentoEstavel(entidade: Entidade, chave: string, hash: string, minimoMs: number): boolean {
+    const agora = this.relogio();
+    const o = this.sql(`SELECT hash, visto_em FROM observacao WHERE entidade = ? AND chave = ?`).get(entidade, chave) as { hash: string; visto_em: number } | undefined;
+    if (o && o.hash === hash) {
+      if (agora - o.visto_em < minimoMs) return false;
+      this.sql(`DELETE FROM observacao WHERE entidade = ? AND chave = ?`).run(entidade, chave);
+      return true;
+    }
+    this.sql(`INSERT INTO observacao (entidade, chave, hash, visto_em) VALUES (?, ?, ?, ?)
+              ON CONFLICT (entidade, chave) DO UPDATE SET hash = excluded.hash, visto_em = excluded.visto_em`).run(entidade, chave, hash, agora);
+    return false;
+  }
+
+  esquecerObservacao(entidade: Entidade, chave: string): void {
+    this.sql(`DELETE FROM observacao WHERE entidade = ? AND chave = ?`).run(entidade, chave);
+  }
+
+  totalEmObservacao(): number {
+    return (this.sql(`SELECT COUNT(*) AS n FROM observacao`).get() as { n: number }).n;
+  }
+
   // ---------------------------------------------------------------- pós-processamento
 
   /** Mensagens enviadas que ainda precisam de uma ação local (ex.: marcar o pedido no Winthor). */
   posPendentes(limite = 50): Mensagem[] {
     return this.sql(`SELECT * FROM mensagem WHERE pos_pendente = 1 AND pos_proxima_em <= ? ORDER BY id LIMIT ?`)
-      .all(this.relogio(), limite) as unknown as Mensagem[];
+      .all(this.relogio(), limite).map((l) => this.aberta(l));
   }
 
   marcarPosOk(id: number): void {
@@ -796,7 +956,7 @@ export class Fila {
 
   listarPosBloqueados(limite = 200): Mensagem[] {
     return this.sql(`SELECT * FROM mensagem WHERE pos_pendente = 2 ORDER BY atualizado_em DESC LIMIT ?`)
-      .all(limite) as unknown as Mensagem[];
+      .all(limite).map((l) => this.aberta(l));
   }
 
   /** Devolve ações locais bloqueadas para nova avaliação (auditado). */
@@ -830,7 +990,7 @@ export class Fila {
           LIMIT ?`,
       )
       .all(entidade, limite) as { chave: string; hash: string; payload: string }[];
-    return linhas.map((l) => ({ chave: l.chave, hash: l.hash, payload: JSON.parse(l.payload) as Record<string, unknown> }));
+    return linhas.map((l) => ({ chave: l.chave, hash: l.hash, payload: this.json(l.payload) }));
   }
 
   iniciarAcompanhamento(a: { entidade: Entidade; chave: string; origem: string; numero: number; payload: unknown; hash: string; assinatura?: string | null }): void {
@@ -842,7 +1002,7 @@ export class Fila {
            assinatura = COALESCE(excluded.assinatura, acompanhamento.assinatura), encerrado_em = NULL, motivo_fim = NULL,
            ausente_ciclos = 0`,
       )
-      .run(a.entidade, a.chave, a.origem, a.numero, JSON.stringify(a.payload), a.hash, a.assinatura ?? null, agora);
+      .run(a.entidade, a.chave, a.origem, a.numero, this.cifra.cifrar(JSON.stringify(a.payload)), a.hash, a.assinatura ?? null, agora);
   }
 
   listarAcompanhamento(origem: string, limite = 100_000): {
@@ -854,13 +1014,13 @@ export class Fila {
           WHERE origem = ? AND encerrado_em IS NULL ORDER BY numero LIMIT ?`,
       )
       .all(origem, limite) as { payload: string }[];
-    return linhas.map((l) => ({ ...(l as never as object), payload: JSON.parse(l.payload) })) as never;
+    return linhas.map((l) => ({ ...(l as never as object), payload: this.json(l.payload) })) as never;
   }
 
   listarAcompanhamentoDe(entidade: Entidade, chave: string): { payload: Record<string, unknown>; hash: string; encerrado_em: number | null } | undefined {
     const l = this.sql(`SELECT payload, hash, encerrado_em FROM acompanhamento WHERE entidade = ? AND chave = ?`).get(entidade, chave) as
       { payload: string; hash: string; encerrado_em: number | null } | undefined;
-    return l ? { ...l, payload: JSON.parse(l.payload) as Record<string, unknown> } : undefined;
+    return l ? { ...l, payload: this.json(l.payload) } : undefined;
   }
 
   /** Conteúdo da última versão aceita pelo LogiTrack (enquanto o histórico existir). */
@@ -869,7 +1029,7 @@ export class Fila {
         `SELECT payload FROM mensagem WHERE entidade = ? AND chave = ? AND operacao = 'upsert' AND estado = 'ENVIADO' ORDER BY id DESC LIMIT 1`,
       )
       .get(entidade, chave) as { payload: string } | undefined;
-    return l ? (JSON.parse(l.payload) as Record<string, unknown>) : undefined;
+    return l ? this.json(l.payload) : undefined;
   }
 
   atualizarAcompanhamento(entidade: Entidade, chave: string, campos: { assinatura?: string | null; ausente_ciclos?: number }): void {
@@ -978,6 +1138,30 @@ export class Fila {
     };
   }
 
+  /** Números do dia para o painel (desde `desde`, em ms). */
+  totaisDesde(desde: number): { enviados: number; conferidos: number; documentos: number; documentosConferidos: number; ultimoEnvioEm: number | null } {
+    const r = this.sql(
+        `SELECT COUNT(*) AS enviados, COALESCE(SUM(conferido_em IS NOT NULL), 0) AS conferidos,
+                COALESCE(SUM(entidade LIKE 'documento_%'), 0) AS documentos,
+                COALESCE(SUM(entidade LIKE 'documento_%' AND conferido_em IS NOT NULL), 0) AS documentosConferidos
+           FROM mensagem WHERE estado = 'ENVIADO' AND enviado_em >= ?`,
+      )
+      .get(desde) as { enviados: number; conferidos: number; documentos: number; documentosConferidos: number };
+    return { ...r, ultimoEnvioEm: this.ultimoSucessoEm || null };
+  }
+
+  /** Histórico de um registro (sem o conteúdo), do mais novo para o mais antigo. */
+  historico(f: { busca: string; limite?: number }): Omit<Mensagem, 'payload'>[] {
+    const linhas = this.sql(`SELECT * FROM mensagem WHERE chave = ? OR chave LIKE ? ESCAPE '\\' ORDER BY id DESC LIMIT ?`)
+      .all(f.busca, `%-${f.busca.replace(/[\\%_]/g, '\\$&')}`, f.limite ?? 50) as unknown as Mensagem[];
+    return linhas.map(({ payload: _p, ...resto }) => resto);
+  }
+
+  registrarOperacao(usuario: string, comando: string, filtro: unknown, afetados = 1): void {
+    this.sql(`INSERT INTO operacao_manual (ts, usuario, comando, filtro, afetados) VALUES (?, ?, ?, ?, ?)`)
+      .run(this.relogio(), usuario, comando, JSON.stringify(filtro ?? null), afetados);
+  }
+
   listarQuarentena(f: { entidade?: string; codigo?: string; limite?: number } = {}): Mensagem[] {
     const cond: string[] = [`estado = 'QUARENTENA'`];
     const args: SQLInputValue[] = [];
@@ -985,7 +1169,7 @@ export class Fila {
     if (f.codigo) { cond.push('erro_codigo = ?'); args.push(f.codigo); }
     args.push(f.limite ?? 50);
     return this.sql(`SELECT * FROM mensagem WHERE ${cond.join(' AND ')} ORDER BY atualizado_em DESC LIMIT ?`)
-      .all(...args) as unknown as Mensagem[];
+      .all(...args).map((l) => this.aberta(l));
   }
 
   /**
@@ -1003,7 +1187,7 @@ export class Fila {
     return this.transacao(() => {
       const r = this.sql(
           `UPDATE mensagem SET estado = 'PENDENTE', tentativas = 0, geracao = geracao + 1, proxima_tentativa_em = 0,
-                  primeira_falha_em = NULL, aguardando_desde = NULL, atualizado_em = ?
+                  primeira_falha_em = NULL, falhas_no_ar = 0, ultima_falha_em = NULL, aguardando_desde = NULL, atualizado_em = ?
             WHERE ${cond.join(' AND ')}`,
         )
         .run(agora, ...args);
@@ -1016,6 +1200,7 @@ export class Fila {
   /** Apaga do histórico mensagens finalizadas há mais de `dias` (o registro do último envio fica). */
   limparAntigas(dias: number): number {
     this.filaMudou = true;
+    this.sql(`DELETE FROM observacao WHERE visto_em < ?`).run(this.relogio() - dias * 86_400_000);
     const r = this.sql(`DELETE FROM mensagem WHERE estado IN ('ENVIADO','DESCARTADO') AND pos_pendente = 0 AND atualizado_em < ?`)
       .run(this.relogio() - dias * 86_400_000);
     return Number(r.changes);
@@ -1106,11 +1291,11 @@ export class Fila {
           ORDER BY m.chave`,
       )
       .all(entidade) as { chave: string; estado: Estado; payload: string }[];
-    return linhas.map((l) => ({ chave: l.chave, estado: l.estado, payload: JSON.parse(l.payload) as Record<string, unknown> }));
+    return linhas.map((l) => ({ chave: l.chave, estado: l.estado, payload: this.json(l.payload) }));
   }
 
   verificarIntegridade(): string {
-    const r = this.sql('PRAGMA integrity_check').get() as Record<string, string>;
+    const r = this.sql('PRAGMA quick_check').get() as Record<string, string>;
     return Object.values(r)[0] ?? 'desconhecido';
   }
 }
