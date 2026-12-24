@@ -1,0 +1,201 @@
+/**
+ * O conector contra um Oracle de verdade (contêiner no GitHub), com o usuário e as permissões
+ * do script 04 — nunca o SYSTEM. Roda com ORACLE_TESTE e ORACLE_TESTE_SENHA definidos.
+ */
+import { after, before, test } from 'node:test';
+import assert from 'node:assert/strict';
+import type oracledb from 'oracledb';
+import { validarConfig } from '../../motor/config.js';
+import { Despachante } from '../../motor/envio/despachante.js';
+import { HttpTransporte } from '../../motor/envio/transporte.js';
+import { Fila } from '../../motor/fila/fila.js';
+import { aplicarFuso } from '../../motor/fuso.js';
+import { loggerSilencioso } from '../../motor/log.js';
+import { executarDiagnostico } from '../../winthor/diagnostico.js';
+import { lerCadastros } from '../../winthor/leitores/cadastros.js';
+import { criarPosDocumento } from '../../winthor/leitores/marcacao.js';
+import { acompanharPedidos, lerNfEntrada, lerPedidos } from '../../winthor/leitores/movimentos.js';
+import { FonteOracle } from '../../winthor/oracle/fonte.js';
+import { GatewayFalso } from '../gateway-falso.js';
+import { aplicarScripts, comandos, CONEXAO, criarWinthorFicticio, ESQUEMA, FILIAL, inserir, script, SENHA_CONECTOR } from './banco.js';
+
+const PRODUTOS = 1200;
+let dba: oracledb.Connection;
+let fonte: FonteOracle;
+let gw: GatewayFalso;
+let fila: Fila;
+let transporte: HttpTransporte;
+
+const cfg = validarConfig({
+  api: { urlBase: 'http://127.0.0.1:1' },
+  oracle: { connectString: CONEXAO || 'x', usuario: 'LOGITRACK_CONECTOR', schema: ESQUEMA, filial: FILIAL },
+  movimentos: { ativo: true, dataCorte: '2020-01-01', estabilidadeNfSeg: 0 },
+}, '/tmp/conector-oracle');
+
+const hoje = () => { const d = new Date(); return new Date(d.getFullYear(), d.getMonth(), d.getDate()); };
+const linhas = async (sql: string, b: Record<string, unknown> = {}) =>
+  ((await dba.execute(sql, b as oracledb.BindParameters, { outFormat: 4002 })).rows ?? []) as Record<string, any>[];
+const ctx = () => ({ fila, oracle: fonte, log: loggerSilencioso, cfg });
+async function enviar(): Promise<void> {
+  const d = new Despachante({ fila, transporte, log: loggerSilencioso });
+  const pos = criarPosDocumento({ fila, transporte, oracle: () => fonte, log: loggerSilencioso, cfg });
+  d.definirPosProcessador('documento_saida', pos);
+  d.definirPosProcessador('documento_entrada', pos);
+  await d.processarAteOcioso(120_000);
+}
+async function pedido(numped: number, itens: [number, number][], extra: Record<string, unknown> = {}): Promise<void> {
+  await inserir(dba, 'PCPEDC', [{
+    NUMPED: numped, CODFILIAL: FILIAL, CODCLI: 11, CODUSUR: 1, NUMCAR: 0, ORIGEMPED: 'T', DATA: hoje(), VLTOTAL: 10, CODPRACA: 1,
+    POSICAO: 'L', TIPOVENDA: 'VV', CONDVENDA: 10, ...extra,
+  }]);
+  await inserir(dba, 'PCPEDI', itens.map(([CODPROD, QT], i) => ({ NUMPED: numped, NUMSEQ: i + 1, CODPROD, QT, PVENDA: 1.5 })));
+  await dba.commit();
+}
+async function nota(num: number, itens: [number, number][]): Promise<void> {
+  await inserir(dba, 'PCNFENT', [{ NUMTRANSENT: num, NUMNOTA: num, SERIE: '1', ESPECIE: 'NF', DTEMISSAO: hoje(), DTENT: hoje(), CODFORNEC: 5, VLTOTAL: 1, CODFILIAL: FILIAL, CHAVENFE: '1'.repeat(44) }]);
+  await inserir(dba, 'PCMOV', itens.map(([CODPROD, QT]) => ({ NUMTRANSENT: num, NUMNOTA: num, CODOPER: 'E', CODPROD, QT, PUNIT: 0.333333, UNIDADE: 'UN', CODFILIAL: FILIAL })));
+  await dba.commit();
+}
+
+before(async () => {
+  assert.ok(CONEXAO, 'defina ORACLE_TESTE (ex.: localhost:1521/FREEPDB1)');
+  aplicarFuso(cfg.fuso);
+  dba = await criarWinthorFicticio();
+
+  // O script 01 não pode acusar coluna faltando no banco que ele mesmo descreve.
+  const conferencia = comandos(script('01_precheck_colunas.sql')).find((s) => s.startsWith('WITH esperado'))!;
+  assert.deepEqual(await linhas(conferencia), []);
+  await aplicarScripts(dba);
+
+  await inserir(dba, 'PCCIDADE', [{ CODIBGE: 2304400, NOMECIDADE: 'CIDADE TESTE', UF: 'CE' }]);
+  await inserir(dba, 'PCROTAEXP', [{ CODROTA: 7, DESCRICAO: 'ROTA SETE' }]);
+  await inserir(dba, 'PCPRACA', [{ CODPRACA: 1, PRACA: 'CENTRO', ROTA: 7 }]);
+  await inserir(dba, 'PCDEPTO', [{ CODEPTO: 1, DESCRICAO: 'GERAL' }]);
+  await inserir(dba, 'PCMARCA', [{ CODMARCA: 1, MARCA: 'MARCA X' }]);
+  await inserir(dba, 'PCUSUARI', [{ CODUSUR: 1, NOME: 'VENDEDOR UM' }]);
+  await inserir(dba, 'PCEMPR', [{ MATRICULA: 1, NOME: 'FUNCIONARIO UM' }]);
+  await inserir(dba, 'PCFILIAL', [{ CODIGO: FILIAL, RAZAOSOCIAL: 'EMPRESA TESTE', FANTASIA: 'TESTE', CGC: '11222333000181', ENDERECO: 'RUA A', NUMERO: '1', BAIRRO: 'B', CEP: '60000000', CODMUN: 2304400 }]);
+  await inserir(dba, 'PCFORNEC', [{ CODFORNEC: 5, FORNECEDOR: 'FORNECEDOR CINCO', FANTASIA: 'CINCO', TIPOPESSOA: 'J', CGC: '11222333000262', ENDER: 'RUA B', BAIRRO: 'B', CODMUNICIPIO: 2304400, CEP: '60000000' }]);
+  await inserir(dba, 'PCCLIENT', [{ CODCLI: 11, CLIENTE: 'CLIENTE ONZE', FANTASIA: 'ONZE', TIPOFJ: 'J', CGCENT: '11222333000343', ENDERENT: 'RUA C', NUMEROENT: '10', BAIRROENT: 'B', CEPENT: '60000000', CODMUNICIPIO: 2304400, CODPRACA: 1 }]);
+  await inserir(dba, 'PCPRODUT', Array.from({ length: PRODUTOS }, (_, i) => ({
+    CODPROD: i + 1, DESCRICAO: `PRODUTO ${i + 1}`, CODMARCA: 1, CODFAB: `F${i + 1}`, CODEPTO: 1, CODFORNEC: 5, NBM: '12345678', PESOBRUTO: 1.2, PESOLIQ: 1,
+    UNIDADE: 'UN', EMBALAGEM: 'UN', QTUNIT: 1, CODAUXILIAR: 7890000000000 + i, CODAUXILIAR2: 17890000000000 + i, UNIDADEMASTER: 'CX', EMBALAGEMMASTER: 'CX 12', QTUNITCX: 12,
+  })));
+  await dba.commit();
+
+  fonte = await FonteOracle.abrir(cfg.oracle, SENHA_CONECTOR, loggerSilencioso);
+  gw = new GatewayFalso();
+  await gw.iniciar();
+  fila = new Fila(':memory:');
+  transporte = new HttpTransporte(gw.url, gw.apiKey, 30_000, null);
+});
+
+after(async () => {
+  await transporte?.fechar();
+  await gw?.parar();
+  fila?.fechar();
+  await fonte?.fechar();
+  await dba?.close();
+});
+
+test('diagnóstico: views, colunas e permissões conferem com o usuário do conector', async () => {
+  const itens = await executarDiagnostico(cfg, { lerSegredos: () => ({ oracleSenha: SENHA_CONECTOR, apiKey: gw.apiKey }), criarTransporte: () => new HttpTransporte(gw.url, gw.apiKey, 5_000, null) });
+  const ruins = itens.filter((i) => ['Oracle', 'Views', 'LogiTrack'].includes(i.grupo) && i.situacao !== 'OK');
+  assert.deepEqual(ruins, []);
+  assert.equal(itens.filter((i) => i.grupo === 'Views').length, 11);
+});
+
+test('cadastros: tudo do Winthor chega ao WMS, com caixa e cidade', async () => {
+  const rel = await lerCadastros(ctx());
+  await enviar();
+  assert.equal(rel.produto?.lidos, PRODUTOS);
+  assert.equal(gw.gravados.get('produtos')!.size, PRODUTOS);
+  assert.deepEqual(gw.vinculosPerdidos, []);
+  const produto = fila.ultimaMensagem('produto', 'WTH-PROD-1')!;
+  const p = JSON.parse(produto.payload!);
+  assert.deepEqual(p.embalagens.map((e: any) => [e.ean, e.fator]).sort(), [['17890000000000', 12], ['7890000000000', 1]]);
+  assert.equal(JSON.parse(fila.ultimaMensagem('parceiro', 'WTH-CLI-11')!.payload!).cidade, 'CIDADE TESTE');
+  assert.equal(fila.listarQuarentena().length, 0);
+});
+
+test('pedido: conferido no WMS e marcado no Winthor; a data é a da filial', async () => {
+  await pedido(100, [[1, 10], [2, 5], [1, 2]]);
+  await lerPedidos(ctx());
+  await enviar();
+  assert.deepEqual(gw.documento('documentos-saida', 'WTH-PED-100')!.itens, [{ codigo_erp_produto: 'WTH-PROD-1', quantidade: 12 }, { codigo_erp_produto: 'WTH-PROD-2', quantidade: 5 }]);
+  const [c] = await linhas(`SELECT LOCALIZACAOPEDIDO, DTWMS FROM ${ESQUEMA}.PCPEDC WHERE NUMPED = 100`);
+  assert.equal(c!.LOCALIZACAOPEDIDO, 'WMS');
+  assert.ok(c!.DTWMS instanceof Date);
+  const enviado = JSON.parse(fila.ultimaMensagem('documento_saida', 'WTH-PED-100')!.payload!);
+  assert.equal(enviado.data_emissao, hoje().toISOString());
+  assert.match(enviado.data_emissao, /T03:00:00\.000Z$/);
+  assert.equal(enviado.rota_codigo_erp, 'WTH-ROTA-7');
+  assert.equal((await lerPedidos(ctx())).lidos, 0, 'marcado, sai da lista de pendentes');
+});
+
+test('outra filial, outro tipo de venda e pedido cancelado não vão', async () => {
+  await pedido(201, [[1, 1]], { CODFILIAL: '9' });
+  await pedido(202, [[1, 1]], { TIPOVENDA: 'BN' });
+  await pedido(203, [[1, 1]], { DTCANCEL: hoje() });
+  await pedido(204, [[1, 1]], { POSICAO: 'B' });
+  assert.equal((await lerPedidos(ctx())).lidos, 0);
+});
+
+test('nota de 1.200 itens, com linhas repetidas: igual nos dois sistemas', async () => {
+  await nota(500, [...Array.from({ length: PRODUTOS }, (_, i): [number, number] => [i + 1, 1 + (i % 9)]), [1, 4]]);
+  await lerNfEntrada(ctx());
+  await enviar();
+  assert.deepEqual(fila.listarPendencias(), []);
+  const w = new Map(gw.documento('documentos-entrada', 'WTH-NFE-500')!.itens.map((i) => [i.codigo_erp_produto, i.quantidade]));
+  assert.equal(w.size, PRODUTOS);
+  assert.equal(w.get('WTH-PROD-1'), 5);
+  assert.ok(fila.ultimaMensagem('documento_entrada', 'WTH-NFE-500')!.conferido_em);
+});
+
+test('mesma foto: item gravado por outra pessoa no meio da leitura não aparece pela metade', async () => {
+  await nota(600, [[1, 1], [2, 2]]);
+  const visto = await fonte.naMesmaFoto(async (l) => {
+    const [cab] = await l.consultar(`SELECT QTD_ITENS FROM ${ESQUEMA}.WMS_CLT_NFENT WHERE NUMTRANSENT = 600`);
+    await inserir(dba, 'PCMOV', [{ NUMTRANSENT: 600, NUMNOTA: 600, CODOPER: 'E', CODPROD: 3, QT: 3, PUNIT: 1, UNIDADE: 'UN', CODFILIAL: FILIAL }]);
+    await dba.commit();
+    const itens = await l.consultar(`SELECT CODPROD FROM ${ESQUEMA}.WMS_CLT_NFENT_ITEM WHERE NUMTRANSENT = 600`);
+    return [cab!.QTD_ITENS, itens.length];
+  });
+  assert.deepEqual(visto, [2, 2]);
+});
+
+test('pedido aberto por um usuário no Winthor: espera e tenta depois, sem travar ninguém', async () => {
+  await pedido(300, [[1, 1]]);
+  await dba.execute(`SELECT NUMPED FROM ${ESQUEMA}.PCPEDC WHERE NUMPED = 300 FOR UPDATE`);
+  const r = await fonte.marcarPedidoConferido(300, () => null);
+  assert.equal(r.resultado, 'ocupado');
+  await dba.rollback();
+  assert.equal((await fonte.marcarPedidoConferido(300, () => null)).resultado, 'marcado');
+});
+
+test('quantidade mudada e pedido cancelado no Winthor depois do envio são percebidos', async () => {
+  await pedido(400, [[1, 10]]);
+  await lerPedidos(ctx());
+  await enviar();
+  await acompanharPedidos(ctx());
+  await dba.execute(`UPDATE ${ESQUEMA}.PCPEDI SET QT = 7 WHERE NUMPED = 400`);
+  await dba.commit();
+  assert.equal((await acompanharPedidos(ctx())).alteradosAposEnvio, 1);
+  await dba.execute(`UPDATE ${ESQUEMA}.PCPEDC SET DTCANCEL = SYSDATE, POSICAO = 'C' WHERE NUMPED = 400`);
+  await dba.commit();
+  assert.equal((await acompanharPedidos(ctx())).cancelamentos, 1);
+  await enviar();
+  assert.equal(gw.documento('documentos-saida', 'WTH-PED-400')!.status, 9);
+});
+
+test('permissões mínimas: o usuário do conector não altera nada além da marcação', async () => {
+  const conector = await (await import('oracledb')).default.getConnection({ user: 'LOGITRACK_CONECTOR', password: SENHA_CONECTOR, connectString: CONEXAO });
+  try {
+    for (const sql of [
+      `UPDATE ${ESQUEMA}.PCPEDC SET VLTOTAL = 0`, `UPDATE ${ESQUEMA}.PCPEDI SET QT = 0`, `DELETE FROM ${ESQUEMA}.PCPEDC`,
+      `INSERT INTO ${ESQUEMA}.PCMOV (NUMTRANSENT) VALUES (1)`, `SELECT * FROM ${ESQUEMA}.PCCLIENT`, `CREATE TABLE x (a NUMBER)`,
+    ]) await assert.rejects(conector.execute(sql), /ORA-(01031|00942|41900)/, sql);
+  } finally {
+    await conector.close();
+  }
+});

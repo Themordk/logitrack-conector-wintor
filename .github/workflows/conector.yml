@@ -1,0 +1,92 @@
+name: Conector Winthor — testes e instalador
+
+on:
+  push:
+    branches: [main, 'fase-*/**']
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      versao_final:
+        description: 'Publicar a versão final (release v<versão>, sem "teste"). Só na main.'
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: conector-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  testes:
+    name: Testes (${{ matrix.sistema }})
+    strategy:
+      fail-fast: false
+      matrix:
+        sistema: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.sistema }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: Vulnerabilidades conhecidas no que vai para o cliente
+        run: npm audit --omit=dev
+      # No Windows, o cofre usa a DPAPI de verdade
+      - run: npm test
+
+  oracle:
+    name: Contra um Oracle de verdade
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    services:
+      oracle:
+        image: gvenzl/oracle-free:23-slim-faststart
+        env:
+          # Banco descartável, só dentro desta execução
+          ORACLE_PASSWORD: Teste_Descartavel1
+        ports: ['1521:1521']
+        options: >-
+          --health-cmd healthcheck.sh --health-interval 10s --health-timeout 5s --health-retries 30
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run test:oracle
+        env:
+          ORACLE_TESTE: localhost:1521/FREEPDB1
+          ORACLE_TESTE_SENHA: Teste_Descartavel1
+
+  executavel:
+    name: Programa único (Windows)
+    needs: testes
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run exe:win
+      - name: Autoteste do .exe neste Windows
+        shell: pwsh
+        run: |
+          ./saida/conector.exe autoteste
+          if ($LASTEXITCODE -ne 0) { throw "autoteste falhou ($LASTEXITCODE)" }
+      - uses: actions/upload-artifact@v5
+        with:
+          name: conector-exe
+          path: |
+            saida/conector.exe
+            saida/sql/
+          retention-days: 7
+          if-no-files-found: error
