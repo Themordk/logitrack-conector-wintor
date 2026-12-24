@@ -115,7 +115,12 @@ export function instalarServico(op: { iniciar: boolean }): void {
     ['AppRotateBytes', '10485760'],
   ];
   for (const a of ajustes) chamarNssm('set', NOME_SERVICO, ...a);
-  sistema('sc', ['config', NOME_SERVICO, 'obj=', CONTA_SERVICO, 'password=', '']);
+  // Conta virtual não tem senha: nem a opção vazia pode ser informada. O NSSM também sabe trocar.
+  try {
+    sistema('sc', ['config', NOME_SERVICO, 'obj=', CONTA_SERVICO]);
+  } catch {
+    chamarNssm('set', NOME_SERVICO, 'ObjectName', CONTA_SERVICO);
+  }
   protegerPastaDados();
   // Cai mais de uma vez: o Windows também tenta de novo.
   sistema('sc', ['failure', NOME_SERVICO, 'reset=', '86400', 'actions=', 'restart/60000/restart/60000/restart/300000']);
