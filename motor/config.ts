@@ -1,0 +1,203 @@
+/**
+ * Configuração do conector (arquivo config/conector.json — sem segredos).
+ * Senha do Oracle e API Key ficam cifradas em config/segredos.dat (ver cofre.ts).
+ */
+import { readFileSync } from 'node:fs';
+import { dirname, isAbsolute, resolve } from 'node:path';
+
+export interface ConfigConector {
+  /** Pasta base da instalação; caminhos relativos partem dela. */
+  pastaBase: string;
+  caminhoArquivo: string;
+  ambiente: 'homologacao' | 'producao';
+  /** 'simulacao' grava os payloads em arquivo e não envia nada (fila separada). */
+  modo: 'normal' | 'simulacao';
+  api: {
+    urlBase: string;
+    timeoutMs: number;
+    concorrencia: number;
+    proxy: string | null;
+  };
+  oracle: {
+    connectString: string;
+    usuario: string;
+    schema: string;
+    filial: string;
+    poolMax: number;
+    callTimeoutMs: number;
+    /** Só se o banco exigir recursos que o modo Thin não suporta (ex.: Native Network Encryption). */
+    modoThick: boolean;
+    libDir: string | null;
+  };
+  fila: {
+    arquivo: string;
+    retencaoDias: number;
+    dependenciaTimeoutHoras: number;
+    retentativaMaxHoras: number;
+  };
+  log: {
+    pasta: string;
+    nivel: 'debug' | 'info' | 'warn' | 'error';
+    retencaoDias: number;
+  };
+  segredos: { arquivo: string };
+  simulacao: { pastaSaida: string };
+  /** E4: leitura de pedidos, requisições e NF de entrada. Desligado até ser configurado. */
+  movimentos: {
+    ativo: boolean;
+    /** Só documentos a partir desta data (AAAA-MM-DD) entram no WMS. Obrigatória quando ativo. */
+    dataCorte: string | null;
+    pedidos: boolean;
+    requisicoes: boolean;
+    nfEntrada: boolean;
+    /** Grava LOCALIZACAOPEDIDO = 'WMS' no Winthor depois da conferência com o WMS. */
+    marcarPedidos: boolean;
+    intervaloPedidosSeg: number;
+    intervaloSituacaoSeg: number;
+    intervaloNfSeg: number;
+    /** NF de entrada: lê as que entraram nos últimos N dias (cobre lançamento retroativo). */
+    janelaNfDias: number;
+    /** NF de entrada: acompanha cancelamento por N dias depois do envio. */
+    acompanhamentoNfDias: number;
+  };
+}
+
+export class ErroConfig extends Error {
+  constructor(public readonly problemas: string[]) {
+    super(`Configuração inválida:\n - ${problemas.join('\n - ')}`);
+    this.name = 'ErroConfig';
+  }
+}
+
+type Json = Record<string, unknown>;
+
+function obj(v: unknown): Json {
+  return v && typeof v === 'object' && !Array.isArray(v) ? (v as Json) : {};
+}
+
+export function carregarConfig(caminho: string): ConfigConector {
+  const caminhoAbs = resolve(caminho);
+  let bruto: Json;
+  try {
+    bruto = JSON.parse(readFileSync(caminhoAbs, 'utf8')) as Json;
+  } catch (e) {
+    throw new ErroConfig([`Não foi possível ler ${caminhoAbs}: ${(e as Error).message}`]);
+  }
+  // config/conector.json -> pasta base é a pasta acima de "config"
+  const pastaBase = resolve(dirname(caminhoAbs), '..');
+  return validarConfig(bruto, pastaBase, caminhoAbs);
+}
+
+export function validarConfig(bruto: Json, pastaBase: string, caminhoArquivo = ''): ConfigConector {
+  const problemas: string[] = [];
+  const api = obj(bruto.api);
+  const ora = obj(bruto.oracle);
+  const fila = obj(bruto.fila);
+  const log = obj(bruto.log);
+  const seg = obj(bruto.segredos);
+  const sim = obj(bruto.simulacao);
+  const mov = obj(bruto.movimentos);
+
+  const texto = (v: unknown, nome: string, padrao?: string): string => {
+    if (typeof v === 'string' && v.trim() !== '') return v.trim();
+    if (padrao !== undefined) return padrao;
+    problemas.push(`"${nome}" é obrigatório (texto).`);
+    return '';
+  };
+  const numero = (v: unknown, nome: string, padrao: number, min: number, max: number): number => {
+    if (v === undefined || v === null) return padrao;
+    if (typeof v !== 'number' || !Number.isFinite(v) || v < min || v > max) {
+      problemas.push(`"${nome}" deve ser número entre ${min} e ${max}.`);
+      return padrao;
+    }
+    return v;
+  };
+  const caminhoRel = (v: unknown, nome: string, padrao: string): string => {
+    const t = texto(v, nome, padrao);
+    return isAbsolute(t) ? t : resolve(pastaBase, t);
+  };
+
+  const ambiente = texto(bruto.ambiente, 'ambiente', 'homologacao');
+  if (ambiente !== 'homologacao' && ambiente !== 'producao') problemas.push('"ambiente" deve ser "homologacao" ou "producao".');
+  const modo = texto(bruto.modo, 'modo', 'normal');
+  if (modo !== 'normal' && modo !== 'simulacao') problemas.push('"modo" deve ser "normal" ou "simulacao".');
+
+  const urlBase = texto(api.urlBase, 'api.urlBase').replace(/\/+$/, '');
+  if (urlBase && !/^https:\/\//i.test(urlBase) && !/^http:\/\/(127\.0\.0\.1|localhost)(:\d+)?/i.test(urlBase)) {
+    problemas.push('"api.urlBase" deve usar HTTPS.');
+  }
+  const proxy = typeof api.proxy === 'string' && api.proxy.trim() !== '' ? api.proxy.trim() : null;
+
+  const filial = String(ora.filial ?? '').trim();
+  if (!/^\d+$/.test(filial)) problemas.push('"oracle.filial" deve ser o código numérico da filial (ex.: "1").');
+  const schema = texto(ora.schema, 'oracle.schema').toUpperCase();
+  if (schema && !/^[A-Z][A-Z0-9_$#]{0,127}$/.test(schema)) problemas.push('"oracle.schema" inválido.');
+  const nivel = texto(log.nivel, 'log.nivel', 'info');
+  if (!['debug', 'info', 'warn', 'error'].includes(nivel)) problemas.push('"log.nivel" deve ser debug, info, warn ou error.');
+
+  const cfg: ConfigConector = {
+    pastaBase,
+    caminhoArquivo,
+    ambiente: ambiente as ConfigConector['ambiente'],
+    modo: modo as ConfigConector['modo'],
+    api: {
+      urlBase,
+      timeoutMs: numero(api.timeoutMs, 'api.timeoutMs', 35_000, 5_000, 120_000),
+      concorrencia: numero(api.concorrencia, 'api.concorrencia', 2, 1, 2),
+      proxy,
+    },
+    oracle: {
+      connectString: texto(ora.connectString, 'oracle.connectString'),
+      usuario: texto(ora.usuario, 'oracle.usuario'),
+      schema,
+      filial,
+      poolMax: numero(ora.poolMax, 'oracle.poolMax', 2, 1, 4),
+      callTimeoutMs: numero(ora.callTimeoutMs, 'oracle.callTimeoutMs', 60_000, 5_000, 600_000),
+      modoThick: ora.modoThick === true,
+      libDir: typeof ora.libDir === 'string' && ora.libDir.trim() !== '' ? ora.libDir.trim() : null,
+    },
+    fila: {
+      arquivo: caminhoRel(fila.arquivo, 'fila.arquivo', modo === 'simulacao' ? 'dados/fila-simulacao.db' : 'dados/fila.db'),
+      retencaoDias: numero(fila.retencaoDias, 'fila.retencaoDias', 30, 1, 365),
+      dependenciaTimeoutHoras: numero(fila.dependenciaTimeoutHoras, 'fila.dependenciaTimeoutHoras', 2, 0.1, 72),
+      retentativaMaxHoras: numero(fila.retentativaMaxHoras, 'fila.retentativaMaxHoras', 24, 1, 168),
+    },
+    log: {
+      pasta: caminhoRel(log.pasta, 'log.pasta', 'logs'),
+      nivel: nivel as ConfigConector['log']['nivel'],
+      retencaoDias: numero(log.retencaoDias, 'log.retencaoDias', 90, 7, 365),
+    },
+    segredos: { arquivo: caminhoRel(seg.arquivo, 'segredos.arquivo', 'config/segredos.dat') },
+    simulacao: { pastaSaida: caminhoRel(sim.pastaSaida, 'simulacao.pastaSaida', 'simulacao') },
+    movimentos: {
+      ativo: mov.ativo === true,
+      dataCorte: typeof mov.dataCorte === 'string' && mov.dataCorte.trim() !== '' ? mov.dataCorte.trim() : null,
+      pedidos: mov.pedidos !== false,
+      requisicoes: mov.requisicoes !== false,
+      nfEntrada: mov.nfEntrada !== false,
+      marcarPedidos: mov.marcarPedidos !== false,
+      intervaloPedidosSeg: numero(mov.intervaloPedidosSeg, 'movimentos.intervaloPedidosSeg', 60, 15, 3600),
+      intervaloSituacaoSeg: numero(mov.intervaloSituacaoSeg, 'movimentos.intervaloSituacaoSeg', 120, 30, 3600),
+      intervaloNfSeg: numero(mov.intervaloNfSeg, 'movimentos.intervaloNfSeg', 120, 30, 3600),
+      janelaNfDias: numero(mov.janelaNfDias, 'movimentos.janelaNfDias', 7, 1, 60),
+      acompanhamentoNfDias: numero(mov.acompanhamentoNfDias, 'movimentos.acompanhamentoNfDias', 30, 1, 180),
+    },
+  };
+  const dc = cfg.movimentos.dataCorte;
+  if (dc !== null && !(/^\d{4}-\d{2}-\d{2}$/.test(dc) && !Number.isNaN(Date.parse(`${dc}T00:00:00`)))) {
+    problemas.push('"movimentos.dataCorte" deve ser uma data AAAA-MM-DD (ex.: "2027-02-01").');
+  }
+  if (cfg.movimentos.ativo && dc === null) {
+    problemas.push('"movimentos.dataCorte" é obrigatória quando "movimentos.ativo" é true (só entram no WMS documentos a partir dessa data).');
+  }
+
+  // A simulação nunca compartilha a fila real: o que foi "enviado" em simulação não pode
+  // ser confundido com o que o LogiTrack de fato recebeu.
+  if (cfg.modo === 'simulacao' && !/simulacao/i.test(cfg.fila.arquivo)) {
+    cfg.fila.arquivo = cfg.fila.arquivo.replace(/(\.db)?$/i, '-simulacao.db');
+  }
+
+  if (cfg.oracle.modoThick && !cfg.oracle.libDir) problemas.push('"oracle.libDir" é obrigatório quando "oracle.modoThick" é true.');
+  if (problemas.length) throw new ErroConfig(problemas);
+  return cfg;
+}

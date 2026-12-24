@@ -1,0 +1,1116 @@
+/**
+ * Fila local (outbox) gravada em SQLite.
+ *
+ * Tudo que sai do Winthor passa por aqui antes de ir ao LogiTrack. Uma mensagem só é
+ * riscada (ENVIADO) quando o LogiTrack confirma. Se a energia cair, a internet cair ou o
+ * processo for encerrado no meio de um envio, a mensagem volta para PENDENTE na próxima
+ * inicialização e é enviada de novo — o que é seguro, porque o LogiTrack não duplica
+ * (idempotência por codigo_erp).
+ *
+ * Regras principais:
+ * - Ordem por chave: uma mensagem nunca sai enquanto houver outra MAIS ANTIGA da mesma
+ *   entidade+chave ainda não finalizada (ex.: o reenvio espera o cancelamento).
+ * - Coalescência: se o mesmo registro muda várias vezes antes de sair, só a última versão
+ *   é enviada.
+ * - Dependências: um pedido espera o cliente e os produtos serem aceitos; esses cadastros
+ *   são puxados para a frente da fila.
+ */
+import { DatabaseSync, type SQLInputValue, type StatementSync } from 'node:sqlite';
+import { mkdirSync } from 'node:fs';
+import { dirname } from 'node:path';
+import { calcularEspera } from '../backoff.js';
+import { dependenciasDoPayload, ENTIDADES, PRIORIDADE, type Entidade, type Operacao } from '../contrato.js';
+import { descreverErro } from '../erros.js';
+import { hashConteudo } from '../util.js';
+
+export type Estado =
+  | 'PENDENTE'
+  | 'AGUARDANDO_DEP'
+  | 'ENVIANDO'
+  | 'RETENTATIVA'
+  | 'ENVIADO'
+  | 'QUARENTENA'
+  | 'DESCARTADO';
+
+export const ESTADOS_FINAIS: readonly Estado[] = ['ENVIADO', 'DESCARTADO'];
+
+export interface Dependencia {
+  entidade: Entidade;
+  chave: string;
+}
+
+export interface Mensagem {
+  id: number;
+  entidade: Entidade;
+  chave: string;
+  codigo_erp: string;
+  operacao: Operacao;
+  payload: string | null;
+  hash: string;
+  linhas: number;
+  prioridade: number;
+  estado: Estado;
+  tentativas: number;
+  geracao: number;
+  proxima_tentativa_em: number;
+  primeira_falha_em: number | null;
+  aguardando_desde: number | null;
+  erro_codigo: string | null;
+  erro_mensagem: string | null;
+  http_status: number | null;
+  aviso: string | null;
+  request_id: string | null;
+  request_id_gateway: string | null;
+  id_logitrack: string | null;
+  status_resposta: string | null;
+  pos_pendente: number;
+  pos_tentativas?: number;
+  pos_erro?: string | null;
+  origem: string | null;
+  criado_em: number;
+  atualizado_em: number;
+  enviado_em: number | null;
+}
+
+export interface EntradaUpsert {
+  entidade: Entidade;
+  codigoErp: string;
+  /** Padrão: codigoErp. Alterações de documento usam `${codigoErp}#${idAlteracao}`. */
+  chave?: string;
+  payload: unknown;
+  prioridade?: number;
+  /**
+   * Dependências EXTRAS. As referências do payload (parceiro, rota, grupo, tipos, produtos
+   * dos itens) já são lidas automaticamente — ver REFERENCIAS em contrato.ts.
+   */
+  dependencias?: Dependencia[];
+  /** Linhas de itens (documentos), para o limite de linhas por requisição. */
+  linhas?: number;
+  origem?: string;
+}
+
+export interface EntradaCancelamento {
+  entidade: Entidade;
+  codigoErp: string;
+  chave?: string;
+  motivo?: string;
+  prioridade?: number;
+  origem?: string;
+}
+
+export type ResultadoEnfileirar = 'novo' | 'atualizado' | 'sem_mudanca' | 'descartado';
+
+export interface OpcoesFila {
+  relogio?: () => number;
+  aleatorio?: () => number;
+  dependenciaTimeoutMs?: number;
+  retentativaMaxMs?: number;
+}
+
+const SCHEMA_VERSAO = 3;
+
+const DDL = `
+CREATE TABLE IF NOT EXISTS meta (chave TEXT PRIMARY KEY, valor TEXT);
+
+CREATE TABLE IF NOT EXISTS mensagem (
+  id                   INTEGER PRIMARY KEY AUTOINCREMENT,
+  entidade             TEXT    NOT NULL,
+  chave                TEXT    NOT NULL,
+  codigo_erp           TEXT    NOT NULL,
+  operacao             TEXT    NOT NULL CHECK (operacao IN ('upsert','cancelar')),
+  payload              TEXT,
+  hash                 TEXT    NOT NULL,
+  linhas               INTEGER NOT NULL DEFAULT 0,
+  prioridade           INTEGER NOT NULL,
+  estado               TEXT    NOT NULL,
+  tentativas           INTEGER NOT NULL DEFAULT 0,
+  geracao              INTEGER NOT NULL DEFAULT 1,
+  proxima_tentativa_em INTEGER NOT NULL DEFAULT 0,
+  primeira_falha_em    INTEGER,
+  aguardando_desde     INTEGER,
+  erro_codigo          TEXT,
+  erro_mensagem        TEXT,
+  http_status          INTEGER,
+  aviso                TEXT,
+  request_id           TEXT,
+  request_id_gateway   TEXT,
+  id_logitrack         TEXT,
+  status_resposta      TEXT,
+  pos_pendente         INTEGER NOT NULL DEFAULT 0,
+  pos_tentativas       INTEGER NOT NULL DEFAULT 0,
+  pos_proxima_em       INTEGER NOT NULL DEFAULT 0,
+  pos_erro             TEXT,
+  origem               TEXT,
+  criado_em            INTEGER NOT NULL,
+  atualizado_em        INTEGER NOT NULL,
+  enviado_em           INTEGER
+);
+CREATE INDEX IF NOT EXISTS ix_mensagem_fila  ON mensagem (estado, prioridade, id);
+CREATE INDEX IF NOT EXISTS ix_mensagem_chave ON mensagem (entidade, chave, id);
+CREATE INDEX IF NOT EXISTS ix_mensagem_pos   ON mensagem (pos_pendente, pos_proxima_em);
+-- Só o que está pronto para sair: a reserva de lote não percorre o histórico já enviado.
+CREATE INDEX IF NOT EXISTS ix_mensagem_pronta ON mensagem (entidade, operacao, prioridade, id)
+  WHERE estado IN ('PENDENTE','RETENTATIVA');
+
+CREATE TABLE IF NOT EXISTS mensagem_dependencia (
+  mensagem_id INTEGER NOT NULL REFERENCES mensagem (id) ON DELETE CASCADE,
+  entidade    TEXT    NOT NULL,
+  chave       TEXT    NOT NULL,
+  PRIMARY KEY (mensagem_id, entidade, chave)
+);
+CREATE INDEX IF NOT EXISTS ix_dependencia_alvo ON mensagem_dependencia (entidade, chave);
+
+-- O que o LogiTrack confirmou ter recebido (última versão por registro).
+CREATE TABLE IF NOT EXISTS registro (
+  entidade        TEXT    NOT NULL,
+  chave           TEXT    NOT NULL,
+  codigo_erp      TEXT    NOT NULL,
+  hash            TEXT    NOT NULL,
+  id_logitrack    TEXT,
+  status_resposta TEXT,
+  request_id      TEXT,
+  enviado_em      INTEGER NOT NULL,
+  cancelado_em    INTEGER,
+  PRIMARY KEY (entidade, chave)
+);
+
+-- Avisos de saneamento de cadastro (o registro foi enviado com uma solução segura).
+CREATE TABLE IF NOT EXISTS aviso_cadastro (
+  entidade      TEXT    NOT NULL,
+  chave         TEXT    NOT NULL,
+  codigo        TEXT    NOT NULL,
+  mensagem      TEXT    NOT NULL,
+  ciclo         INTEGER NOT NULL,
+  primeiro_em   INTEGER NOT NULL,
+  atualizado_em INTEGER NOT NULL,
+  PRIMARY KEY (entidade, chave, codigo)
+);
+CREATE INDEX IF NOT EXISTS ix_aviso_cadastro_ciclo ON aviso_cadastro (entidade, ciclo);
+
+-- v3 (E4): documentos aceitos pelo LogiTrack que o conector continua acompanhando no Winthor
+-- (cancelamento, alteração, faturamento). Guarda o último conteúdo aceito, independente da
+-- limpeza do histórico de mensagens.
+CREATE TABLE IF NOT EXISTS acompanhamento (
+  entidade        TEXT    NOT NULL,
+  chave           TEXT    NOT NULL,
+  origem          TEXT    NOT NULL,
+  numero          INTEGER NOT NULL,
+  payload         TEXT    NOT NULL,
+  hash            TEXT    NOT NULL,
+  assinatura      TEXT,
+  ausente_ciclos  INTEGER NOT NULL DEFAULT 0,
+  desde           INTEGER NOT NULL,
+  verificado_em   INTEGER,
+  encerrado_em    INTEGER,
+  motivo_fim      TEXT,
+  PRIMARY KEY (entidade, chave)
+);
+CREATE INDEX IF NOT EXISTS ix_acompanhamento_ativo ON acompanhamento (origem, encerrado_em);
+
+-- v3 (E4): situações que pedem uma pessoa (pedido alterado depois do envio, pedido não
+-- marcado no Winthor por divergência, NF com operações misturadas...).
+CREATE TABLE IF NOT EXISTS pendencia (
+  entidade      TEXT    NOT NULL,
+  chave         TEXT    NOT NULL,
+  codigo        TEXT    NOT NULL,
+  mensagem      TEXT    NOT NULL,
+  criado_em     INTEGER NOT NULL,
+  atualizado_em INTEGER NOT NULL,
+  resolvido_em  INTEGER,
+  PRIMARY KEY (entidade, chave, codigo)
+);
+CREATE INDEX IF NOT EXISTS ix_pendencia_aberta ON pendencia (resolvido_em, entidade);
+
+-- Auditoria de toda ação manual (reprocessar, descartar).
+CREATE TABLE IF NOT EXISTS operacao_manual (
+  id        INTEGER PRIMARY KEY AUTOINCREMENT,
+  ts        INTEGER NOT NULL,
+  usuario   TEXT    NOT NULL,
+  comando   TEXT    NOT NULL,
+  filtro    TEXT,
+  afetados  INTEGER NOT NULL
+);
+`;
+
+/** Mensagem cujas dependências ainda não foram aceitas pelo LogiTrack. */
+const DEP_PENDENTE = `EXISTS (
+  SELECT 1 FROM mensagem_dependencia d
+   WHERE d.mensagem_id = m.id
+     AND NOT EXISTS (SELECT 1 FROM registro r WHERE r.entidade = d.entidade AND r.chave = d.chave))`;
+
+/**
+ * Existe mensagem mais antiga da mesma chave ainda não finalizada.
+ * Exceção: um cancelamento não espera uma versão anterior que está em quarentena
+ * (ela nunca vai sair sozinha, e o cancelamento a torna obsoleta).
+ */
+const ANTERIOR_ABERTA = `EXISTS (
+  SELECT 1 FROM mensagem o
+   WHERE o.entidade = m.entidade AND o.chave = m.chave AND o.id < m.id
+     AND o.estado NOT IN ('ENVIADO','DESCARTADO')
+     AND NOT (m.operacao = 'cancelar' AND o.estado = 'QUARENTENA'))`;
+
+export class Fila {
+  readonly db: DatabaseSync;
+  private readonly relogio: () => number;
+  private readonly aleatorio: () => number;
+  private readonly dependenciaTimeoutMs: number;
+  private readonly retentativaMaxMs: number;
+
+  constructor(arquivo: string, op: OpcoesFila = {}) {
+    if (arquivo !== ':memory:') mkdirSync(dirname(arquivo), { recursive: true });
+    this.db = new DatabaseSync(arquivo);
+    this.relogio = op.relogio ?? Date.now;
+    this.aleatorio = op.aleatorio ?? Math.random;
+    this.dependenciaTimeoutMs = op.dependenciaTimeoutMs ?? 2 * 3_600_000;
+    this.retentativaMaxMs = op.retentativaMaxMs ?? 24 * 3_600_000;
+    this.db.exec(`
+      PRAGMA journal_mode = WAL;
+      PRAGMA synchronous = FULL;
+      PRAGMA foreign_keys = ON;
+      PRAGMA busy_timeout = 5000;
+    `);
+    this.db.exec(DDL);
+    const versao = this.sql(`SELECT valor FROM meta WHERE chave = 'schema_versao'`).get() as { valor: string } | undefined;
+    if (!versao) {
+      this.sql(`INSERT INTO meta (chave, valor) VALUES ('schema_versao', ?)`).run(String(SCHEMA_VERSAO));
+    } else if (Number(versao.valor) > SCHEMA_VERSAO) {
+      throw new Error(`A fila foi criada por uma versão mais nova do conector (schema ${versao.valor}).`);
+    } else if (Number(versao.valor) < SCHEMA_VERSAO) {
+      // As mudanças de schema são aditivas (CREATE ... IF NOT EXISTS acima).
+      this.sql(`UPDATE meta SET valor = ? WHERE chave = 'schema_versao'`).run(String(SCHEMA_VERSAO));
+    }
+  }
+
+  fechar(): void {
+    this.instrucoes.clear();
+    this.db.close();
+  }
+
+  /**
+   * Instruções SQL compiladas uma vez e reaproveitadas (o node:sqlite não guarda cache).
+   * Na carga inicial são dezenas de milhares de execuções das mesmas instruções.
+   */
+  private readonly instrucoes = new Map<string, StatementSync>();
+
+  /** Entrou ou voltou algo na fila desde a última avaliação completa de dependências. */
+  private filaMudou = true;
+  private ultimaAvaliacaoCompleta = Number.NEGATIVE_INFINITY;
+
+  private sql(texto: string): StatementSync {
+    let st = this.instrucoes.get(texto);
+    if (!st) {
+      if (this.instrucoes.size >= 300) this.instrucoes.clear(); // consultas montadas sob demanda (telas de consulta)
+      st = this.db.prepare(texto);
+      this.instrucoes.set(texto, st);
+    }
+    return st;
+  }
+
+  private profundidadeTransacao = 0;
+
+  /**
+   * Transação reentrante: chamadas aninhadas participam da transação de fora.
+   * Permite gravar um bloco inteiro de leituras do Winthor com um único commit em disco.
+   */
+  private transacao<T>(fn: () => T): T {
+    if (this.profundidadeTransacao > 0) {
+      this.profundidadeTransacao++;
+      try {
+        return fn();
+      } finally {
+        this.profundidadeTransacao--;
+      }
+    }
+    this.db.exec('BEGIN IMMEDIATE');
+    this.profundidadeTransacao = 1;
+    try {
+      const r = fn();
+      this.db.exec('COMMIT');
+      return r;
+    } catch (e) {
+      this.db.exec('ROLLBACK');
+      throw e;
+    } finally {
+      this.profundidadeTransacao = 0;
+    }
+  }
+
+  /** Executa várias operações numa transação só (tudo ou nada). */
+  emTransacao<T>(fn: () => T): T {
+    return this.transacao(fn);
+  }
+
+  /** Na inicialização: o que estava "em voo" quando o processo parou volta para a fila. */
+  recuperarAposQueda(): number {
+    this.filaMudou = true;
+    const r = this.sql(`UPDATE mensagem SET estado = 'PENDENTE', atualizado_em = ? WHERE estado = 'ENVIANDO'`)
+      .run(this.relogio());
+    return Number(r.changes);
+  }
+
+  /** O conector já conhece o registro: aceito pelo LogiTrack ou na fila para envio. */
+  conhecido(entidade: Entidade, chave: string): boolean {
+    if (this.registroDe(entidade, chave)) return true;
+    return this.ultimaAberta(entidade, chave) !== undefined;
+  }
+
+  /** Última mensagem (qualquer estado) de um registro. */
+  ultimaMensagem(entidade: Entidade, chave: string): Mensagem | undefined {
+    return this.sql(`SELECT * FROM mensagem WHERE entidade = ? AND chave = ? ORDER BY id DESC LIMIT 1`)
+      .get(entidade, chave) as unknown as Mensagem | undefined;
+  }
+
+  /** Documentos com envio (upsert) ainda não finalizado: precisam ser vigiados no Winthor também. */
+  documentosEmAberto(entidade: Entidade): { chave: string; codigo_erp: string }[] {
+    return this.sql(
+        `SELECT DISTINCT chave, codigo_erp FROM mensagem
+          WHERE entidade = ? AND operacao = 'upsert' AND estado NOT IN ('ENVIADO','DESCARTADO')`,
+      )
+      .all(entidade) as never;
+  }
+
+  registroDe(entidade: Entidade, chave: string): { hash: string; id_logitrack: string | null; cancelado_em: number | null } | undefined {
+    return this.sql(`SELECT hash, id_logitrack, cancelado_em FROM registro WHERE entidade = ? AND chave = ?`)
+      .get(entidade, chave) as { hash: string; id_logitrack: string | null; cancelado_em: number | null } | undefined;
+  }
+
+  obter(id: number): Mensagem | undefined {
+    return this.sql(`SELECT * FROM mensagem WHERE id = ?`).get(id) as unknown as Mensagem | undefined;
+  }
+
+  /** Última mensagem não finalizada da chave (qualquer operação). */
+  private ultimaAberta(entidade: Entidade, chave: string): Mensagem | undefined {
+    return this.sql(
+        `SELECT * FROM mensagem WHERE entidade = ? AND chave = ? AND estado NOT IN ('ENVIADO','DESCARTADO')
+          ORDER BY id DESC LIMIT 1`,
+      )
+      .get(entidade, chave) as unknown as Mensagem | undefined;
+  }
+
+  /**
+   * Dependências = as lidas do próprio payload (sempre) + as declaradas pelo leitor (extras).
+   * Assim a ordem de integração não depende de ninguém lembrar de declarar.
+   */
+  private dependenciasCompletas(e: EntradaUpsert, chave: string): Dependencia[] {
+    const todas = [...dependenciasDoPayload(e.entidade, e.payload), ...(e.dependencias ?? [])];
+    const vistas = new Set<string>();
+    return todas.filter((d) => {
+      const k = `${d.entidade}\u0000${d.chave}`;
+      if (vistas.has(k) || (d.entidade === e.entidade && d.chave === chave)) return false;
+      vistas.add(k);
+      return true;
+    });
+  }
+
+  private gravarDependencias(id: number, deps: Dependencia[] | undefined): void {
+    this.sql(`DELETE FROM mensagem_dependencia WHERE mensagem_id = ?`).run(id);
+    const ins = this.sql(`INSERT OR IGNORE INTO mensagem_dependencia (mensagem_id, entidade, chave) VALUES (?, ?, ?)`);
+    for (const d of deps ?? []) ins.run(id, d.entidade, d.chave);
+  }
+
+  /**
+   * Coloca (ou atualiza) um registro para envio.
+   * - Mesmo conteúdo já aceito pelo LogiTrack e nada pendente: 'sem_mudanca' (não reenvia).
+   * - Já existe versão aguardando envio: substitui pela nova ('atualizado').
+   */
+  enfileirar(e: EntradaUpsert): ResultadoEnfileirar {
+    const r = this.enfileirarUpsert(e);
+    if (r !== 'sem_mudanca') this.filaMudou = true;
+    return r;
+  }
+
+  private enfileirarUpsert(e: EntradaUpsert): ResultadoEnfileirar {
+    const def = ENTIDADES[e.entidade];
+    if (!def) throw new Error(`Entidade desconhecida: ${String(e.entidade)}`);
+    const chave = e.chave ?? e.codigoErp;
+    const payload = JSON.stringify(e.payload);
+    const hash = hashConteudo(e.payload);
+    const prioridade = e.prioridade ?? def.prioridadePadrao;
+    const agora = this.relogio();
+
+    return this.transacao(() => {
+      const ultima = this.ultimaAberta(e.entidade, chave);
+      if (!ultima) {
+        const reg = this.registroDe(e.entidade, chave);
+        if (reg && reg.hash === hash && reg.cancelado_em === null) return 'sem_mudanca';
+      }
+
+      if (ultima && ultima.operacao === 'upsert' && ultima.estado === 'ENVIANDO' && ultima.hash === hash) {
+        return 'sem_mudanca';
+      }
+
+      if (ultima && ultima.operacao === 'upsert' && ultima.estado !== 'ENVIANDO') {
+        if (ultima.hash === hash) {
+          // Mesmo conteúdo já na fila. Só aproveita para subir a prioridade, se for o caso.
+          if (prioridade < ultima.prioridade) {
+            this.sql(`UPDATE mensagem SET prioridade = ?, atualizado_em = ? WHERE id = ?`).run(prioridade, agora, ultima.id);
+          }
+          return 'sem_mudanca';
+        }
+        this.sql(
+            `UPDATE mensagem SET payload = ?, hash = ?, linhas = ?, prioridade = MIN(prioridade, ?),
+                    estado = 'PENDENTE', tentativas = 0, proxima_tentativa_em = 0, primeira_falha_em = NULL,
+                    aguardando_desde = NULL, erro_codigo = NULL, erro_mensagem = NULL, http_status = NULL,
+                    origem = COALESCE(?, origem), atualizado_em = ?
+              WHERE id = ?`,
+          )
+          .run(payload, hash, e.linhas ?? 0, prioridade, e.origem ?? null, agora, ultima.id);
+        this.gravarDependencias(ultima.id, this.dependenciasCompletas(e, chave));
+        return 'atualizado';
+      }
+
+      const r = this.sql(
+          `INSERT INTO mensagem (entidade, chave, codigo_erp, operacao, payload, hash, linhas, prioridade, estado,
+                                 origem, criado_em, atualizado_em)
+           VALUES (?, ?, ?, 'upsert', ?, ?, ?, ?, 'PENDENTE', ?, ?, ?)`,
+        )
+        .run(e.entidade, chave, e.codigoErp, payload, hash, e.linhas ?? 0, prioridade, e.origem ?? null, agora, agora);
+      this.gravarDependencias(Number(r.lastInsertRowid), this.dependenciasCompletas(e, chave));
+      return 'novo';
+    });
+  }
+
+  /**
+   * Pede o cancelamento de um documento no LogiTrack.
+   * - Versões ainda não enviadas do mesmo documento são descartadas.
+   * - Se o documento nunca chegou ao LogiTrack, não há o que cancelar: 'descartado'.
+   */
+  enfileirarCancelamento(e: EntradaCancelamento): ResultadoEnfileirar {
+    const r = this.enfileirarCancelamentoInterno(e);
+    if (r !== 'sem_mudanca') this.filaMudou = true;
+    return r;
+  }
+
+  private enfileirarCancelamentoInterno(e: EntradaCancelamento): ResultadoEnfileirar {
+    const def = ENTIDADES[e.entidade];
+    if (!def?.aceitaCancelamento) throw new Error(`A entidade ${e.entidade} não aceita cancelamento.`);
+    const chave = e.chave ?? e.codigoErp;
+    const agora = this.relogio();
+
+    return this.transacao(() => {
+      const ultima = this.ultimaAberta(e.entidade, chave);
+      if (ultima?.operacao === 'cancelar') return 'sem_mudanca';
+
+      const descartadas = this.sql(
+          `UPDATE mensagem SET estado = 'DESCARTADO', erro_codigo = 'SUBSTITUIDO_POR_CANCELAMENTO',
+                  erro_mensagem = 'Documento cancelado no Winthor antes de ser enviado.', atualizado_em = ?
+            WHERE entidade = ? AND chave = ? AND operacao = 'upsert'
+              AND estado IN ('PENDENTE','AGUARDANDO_DEP','RETENTATIVA','QUARENTENA')`,
+        )
+        .run(agora, e.entidade, chave);
+
+      const emVoo = this.sql(`SELECT 1 FROM mensagem WHERE entidade = ? AND chave = ? AND estado = 'ENVIANDO' LIMIT 1`)
+        .get(e.entidade, chave);
+      const reg = this.registroDe(e.entidade, chave);
+      if (!emVoo && (!reg || reg.cancelado_em !== null)) {
+        return Number(descartadas.changes) > 0 || !reg ? 'descartado' : 'sem_mudanca';
+      }
+
+      const payload = { motivo: e.motivo ?? 'Cancelado no Winthor', solicitado_por: 'conector-winthor' };
+      this.sql(
+          `INSERT INTO mensagem (entidade, chave, codigo_erp, operacao, payload, hash, prioridade, estado,
+                                 origem, criado_em, atualizado_em)
+           VALUES (?, ?, ?, 'cancelar', ?, ?, ?, 'PENDENTE', ?, ?, ?)`,
+        )
+        .run(e.entidade, chave, e.codigoErp, JSON.stringify(payload), hashConteudo(payload),
+          e.prioridade ?? PRIORIDADE.CANCELAMENTO, e.origem ?? null, agora, agora);
+      return 'novo';
+    });
+  }
+
+  /**
+   * Atualiza o estado das dependências. Roda a cada ciclo do despachante.
+   * - Bloqueia o que depende de cadastro ainda não aceito (AGUARDANDO_DEP).
+   * - Libera o que já pode sair.
+   * - Puxa para a frente da fila os cadastros de que alguém depende.
+   * - Depois de `dependenciaTimeoutMs` esperando, manda para quarentena com o motivo;
+   *   sai da quarentena sozinho quando a dependência for aceita.
+   */
+  avaliarDependencias(): { bloqueadas: number; liberadas: number; promovidas: number; expiradas: number } {
+    const agora = this.relogio();
+    // Bloquear e promover percorrem toda a fila pendente, e o resultado só muda quando
+    // entra (ou volta) algo na fila. Liberar e expirar olham só quem está esperando.
+    const completa = this.filaMudou || agora - this.ultimaAvaliacaoCompleta >= 60_000;
+    return this.transacao(() => {
+      if (completa) {
+        this.filaMudou = false;
+        this.ultimaAvaliacaoCompleta = agora;
+      }
+      const bloqueadas = !completa ? { changes: 0 } : this.sql(
+          `UPDATE mensagem SET estado = 'AGUARDANDO_DEP', aguardando_desde = COALESCE(aguardando_desde, ?), atualizado_em = ?
+            WHERE id IN (SELECT m.id FROM mensagem m WHERE m.estado IN ('PENDENTE','RETENTATIVA') AND ${DEP_PENDENTE})`,
+        )
+        .run(agora, agora);
+
+      const liberadas = this.sql(
+          `UPDATE mensagem SET estado = 'PENDENTE', aguardando_desde = NULL, erro_codigo = NULL, erro_mensagem = NULL,
+                  proxima_tentativa_em = 0, atualizado_em = ?
+            WHERE id IN (SELECT m.id FROM mensagem m
+                          WHERE (m.estado = 'AGUARDANDO_DEP'
+                                 OR (m.estado = 'QUARENTENA' AND m.erro_codigo = 'DEPENDENCIA_AUSENTE'))
+                            AND NOT ${DEP_PENDENTE})`,
+        )
+        .run(agora);
+
+      const promovidas = !completa ? { changes: 0 } : this.sql(
+          `UPDATE mensagem SET prioridade = (
+              SELECT MIN(MIN(w.prioridade), ${PRIORIDADE.DEPENDENCIA})
+                FROM mensagem_dependencia d JOIN mensagem w ON w.id = d.mensagem_id
+               WHERE d.entidade = mensagem.entidade AND d.chave = mensagem.chave
+                 AND w.estado IN ('AGUARDANDO_DEP','PENDENTE','RETENTATIVA')),
+             atualizado_em = ?
+            WHERE estado IN ('PENDENTE','RETENTATIVA')
+              AND prioridade > (
+              SELECT MIN(MIN(w.prioridade), ${PRIORIDADE.DEPENDENCIA})
+                FROM mensagem_dependencia d JOIN mensagem w ON w.id = d.mensagem_id
+               WHERE d.entidade = mensagem.entidade AND d.chave = mensagem.chave
+                 AND w.estado IN ('AGUARDANDO_DEP','PENDENTE','RETENTATIVA'))`,
+        )
+        .run(agora);
+
+      // Para cada mensagem vencida, descreve o que falta (e em que estado está).
+      const vencidas = this.sql(`SELECT m.id FROM mensagem m WHERE m.estado = 'AGUARDANDO_DEP' AND m.aguardando_desde <= ?`)
+        .all(agora - this.dependenciaTimeoutMs) as { id: number }[];
+      const faltantes = this.sql(
+        `SELECT d.entidade, d.chave,
+                (SELECT o.estado || COALESCE(' ' || o.erro_codigo, '') FROM mensagem o
+                  WHERE o.entidade = d.entidade AND o.chave = d.chave ORDER BY o.id DESC LIMIT 1) AS situacao
+           FROM mensagem_dependencia d
+          WHERE d.mensagem_id = ?
+            AND NOT EXISTS (SELECT 1 FROM registro r WHERE r.entidade = d.entidade AND r.chave = d.chave)`,
+      );
+      const marcar = this.sql(
+        `UPDATE mensagem SET estado = 'QUARENTENA', erro_codigo = 'DEPENDENCIA_AUSENTE', erro_mensagem = ?, atualizado_em = ? WHERE id = ?`,
+      );
+      for (const v of vencidas) {
+        const lista = (faltantes.all(v.id) as { entidade: string; chave: string; situacao: string | null }[])
+          .map((f) => `${f.entidade} ${f.chave} (${f.situacao ?? 'não está na fila'})`)
+          .join('; ');
+        marcar.run(`${descreverErro('DEPENDENCIA_AUSENTE').mensagem} Falta: ${lista}`.slice(0, 1900), agora, v.id);
+      }
+
+      return {
+        bloqueadas: Number(bloqueadas.changes),
+        liberadas: Number(liberadas.changes),
+        promovidas: Number(promovidas.changes),
+        expiradas: vencidas.length,
+      };
+    });
+  }
+
+  /** Grupo (entidade + operação) da próxima mensagem que pode sair agora. */
+  proximoGrupo(): { entidade: Entidade; operacao: Operacao } | null {
+    const r = this.sql(
+        `SELECT m.entidade, m.operacao FROM mensagem m
+          WHERE m.estado IN ('PENDENTE','RETENTATIVA') AND m.proxima_tentativa_em <= ?
+            AND NOT ${ANTERIOR_ABERTA} AND NOT ${DEP_PENDENTE}
+          ORDER BY m.prioridade, m.id LIMIT 1`,
+      )
+      .get(this.relogio()) as { entidade: Entidade; operacao: Operacao } | undefined;
+    return r ?? null;
+  }
+
+  /**
+   * Reserva até `limite` mensagens do grupo para um envio (estado ENVIANDO).
+   * Para documentos, para de somar quando passar de `maxLinhas` linhas de itens
+   * (a primeira mensagem sempre entra, mesmo que sozinha passe do limite).
+   */
+  reservarLote(entidade: Entidade, operacao: Operacao, limite: number, maxLinhas = Number.POSITIVE_INFINITY): Mensagem[] {
+    const agora = this.relogio();
+    return this.transacao(() => {
+      const candidatas = this.sql(
+          `SELECT m.* FROM mensagem m
+            WHERE m.entidade = ? AND m.operacao = ? AND m.estado IN ('PENDENTE','RETENTATIVA')
+              AND m.proxima_tentativa_em <= ?
+              AND NOT ${ANTERIOR_ABERTA} AND NOT ${DEP_PENDENTE}
+            ORDER BY m.prioridade, m.id LIMIT ?`,
+        )
+        .all(entidade, operacao, agora, Math.max(1, limite)) as unknown as Mensagem[];
+      const lote: Mensagem[] = [];
+      let linhas = 0;
+      for (const c of candidatas) {
+        if (lote.length > 0 && linhas + c.linhas > maxLinhas) break;
+        lote.push(c);
+        linhas += c.linhas;
+      }
+      if (lote.length) {
+        const marcar = this.sql(`UPDATE mensagem SET estado = 'ENVIANDO', atualizado_em = ? WHERE id = ?`);
+        for (const m of lote) marcar.run(agora, m.id);
+      }
+      return lote.map((m) => ({ ...m, estado: 'ENVIANDO' as Estado }));
+    });
+  }
+
+  marcarEnviado(
+    id: number,
+    r: {
+      idLogitrack?: string | null;
+      statusResposta: string;
+      aviso?: string | null;
+      requestId: string;
+      requestIdGateway?: string | null;
+      posProcessamento?: boolean;
+    },
+  ): void {
+    const agora = this.relogio();
+    this.transacao(() => {
+      const m = this.obter(id);
+      if (!m) return;
+      this.sql(
+          `UPDATE mensagem SET estado = 'ENVIADO', tentativas = tentativas + 1, id_logitrack = ?, status_resposta = ?,
+                  aviso = ?, request_id = ?, request_id_gateway = ?, erro_codigo = NULL, erro_mensagem = NULL,
+                  http_status = NULL, pos_pendente = ?, enviado_em = ?, atualizado_em = ?
+            WHERE id = ?`,
+        )
+        .run(r.idLogitrack ?? null, r.statusResposta, r.aviso ?? null, r.requestId, r.requestIdGateway ?? null,
+          r.posProcessamento ? 1 : 0, agora, agora, id);
+      if (m.operacao === 'upsert') {
+        this.sql(
+            `INSERT INTO registro (entidade, chave, codigo_erp, hash, id_logitrack, status_resposta, request_id, enviado_em, cancelado_em)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL)
+             ON CONFLICT (entidade, chave) DO UPDATE SET
+               hash = excluded.hash, id_logitrack = COALESCE(excluded.id_logitrack, registro.id_logitrack),
+               status_resposta = excluded.status_resposta, request_id = excluded.request_id,
+               enviado_em = excluded.enviado_em, cancelado_em = NULL`,
+          )
+          .run(m.entidade, m.chave, m.codigo_erp, m.hash, r.idLogitrack ?? null, r.statusResposta, r.requestId, agora);
+      } else {
+        // Versões antigas paradas em quarentena ficaram obsoletas com o cancelamento.
+        this.sql(
+            `UPDATE mensagem SET estado = 'DESCARTADO', erro_codigo = 'SUBSTITUIDO_POR_CANCELAMENTO', atualizado_em = ?
+              WHERE entidade = ? AND chave = ? AND id < ? AND operacao = 'upsert' AND estado = 'QUARENTENA'`,
+          )
+          .run(agora, m.entidade, m.chave, m.id);
+        this.sql(
+            `INSERT INTO registro (entidade, chave, codigo_erp, hash, status_resposta, request_id, enviado_em, cancelado_em)
+             VALUES (?, ?, ?, '', ?, ?, ?, ?)
+             ON CONFLICT (entidade, chave) DO UPDATE SET cancelado_em = excluded.cancelado_em,
+               status_resposta = excluded.status_resposta, request_id = excluded.request_id`,
+          )
+          .run(m.entidade, m.chave, m.codigo_erp, r.statusResposta, r.requestId, agora, agora);
+      }
+    });
+  }
+
+  /**
+   * Falha temporária: agenda nova tentativa com espera crescente. Depois de
+   * `retentativaMaxMs` falhando, vai para quarentena (RETENTATIVAS_ESGOTADAS).
+   */
+  marcarRetentativa(
+    id: number,
+    f: { codigo: string; mensagem: string; http?: number | null; retryAfterMs?: number | null; requestId?: string },
+  ): 'RETENTATIVA' | 'QUARENTENA' {
+    const agora = this.relogio();
+    const m = this.obter(id);
+    if (!m) return 'RETENTATIVA';
+    const primeira = m.primeira_falha_em ?? agora;
+    if (agora - primeira >= this.retentativaMaxMs) {
+      this.marcarQuarentena(id, {
+        codigo: 'RETENTATIVAS_ESGOTADAS',
+        mensagem: `${descreverErro('RETENTATIVAS_ESGOTADAS').mensagem} Último erro: ${f.codigo} - ${f.mensagem}`,
+        http: f.http ?? null,
+        requestId: f.requestId,
+        contarTentativa: true,
+      });
+      return 'QUARENTENA';
+    }
+    const tentativas = m.tentativas + 1;
+    const espera = Math.max(calcularEspera(tentativas, this.aleatorio), f.retryAfterMs ?? 0);
+    this.sql(
+        `UPDATE mensagem SET estado = 'RETENTATIVA', tentativas = ?, proxima_tentativa_em = ?, primeira_falha_em = ?,
+                erro_codigo = ?, erro_mensagem = ?, http_status = ?, request_id = COALESCE(?, request_id), atualizado_em = ?
+          WHERE id = ?`,
+      )
+      .run(tentativas, agora + espera, primeira, f.codigo, f.mensagem.slice(0, 1900), f.http ?? null, f.requestId ?? null, agora, id);
+    return 'RETENTATIVA';
+  }
+
+  /** Erro permanente: para até alguém corrigir a origem (ou o registro mudar no Winthor). */
+  marcarQuarentena(
+    id: number,
+    f: { codigo: string; mensagem: string; http?: number | null; requestId?: string; contarTentativa?: boolean },
+  ): void {
+    const agora = this.relogio();
+    this.sql(
+        `UPDATE mensagem SET estado = 'QUARENTENA', tentativas = tentativas + ?, erro_codigo = ?, erro_mensagem = ?,
+                http_status = ?, request_id = COALESCE(?, request_id), atualizado_em = ?
+          WHERE id = ?`,
+      )
+      .run(f.contarTentativa === false ? 0 : 1, f.codigo, f.mensagem.slice(0, 1900), f.http ?? null, f.requestId ?? null, agora, id);
+  }
+
+  /** Devolve à fila sem contar tentativa (lote grande demais, chave recusada, parada do serviço). */
+  devolverSemContar(ids: number[], atrasoMs = 0): void {
+    const agora = this.relogio();
+    const st = this.sql(
+      `UPDATE mensagem SET estado = 'PENDENTE', proxima_tentativa_em = ?, atualizado_em = ? WHERE id = ? AND estado = 'ENVIANDO'`,
+    );
+    for (const id of ids) st.run(agora + atrasoMs, agora, id);
+  }
+
+  // ---------------------------------------------------------------- pós-processamento
+
+  /** Mensagens enviadas que ainda precisam de uma ação local (ex.: marcar o pedido no Winthor). */
+  posPendentes(limite = 50): Mensagem[] {
+    return this.sql(`SELECT * FROM mensagem WHERE pos_pendente = 1 AND pos_proxima_em <= ? ORDER BY id LIMIT ?`)
+      .all(this.relogio(), limite) as unknown as Mensagem[];
+  }
+
+  marcarPosOk(id: number): void {
+    this.sql(`UPDATE mensagem SET pos_pendente = 0, pos_erro = NULL, atualizado_em = ? WHERE id = ?`).run(this.relogio(), id);
+  }
+
+  /** Falha temporária na ação local: tenta de novo com espera crescente (1 min até 15 min). */
+  marcarPosFalha(id: number, erro: string): void {
+    const agora = this.relogio();
+    const m = this.sql(`SELECT pos_tentativas FROM mensagem WHERE id = ?`).get(id) as { pos_tentativas: number } | undefined;
+    const espera = Math.min(15 * 60_000, 60_000 * 2 ** Math.min(4, m?.pos_tentativas ?? 0));
+    this.sql(
+        `UPDATE mensagem SET pos_tentativas = pos_tentativas + 1, pos_proxima_em = ?, pos_erro = ?, atualizado_em = ? WHERE id = ?`,
+      )
+      .run(agora + espera, erro.slice(0, 1900), agora, id);
+  }
+
+  /**
+   * A ação local NÃO deve acontecer sem uma pessoa olhar (ex.: o pedido no WMS não confere com
+   * o Winthor). Fica parada (pos_pendente = 2) até alguém reavaliar.
+   */
+  marcarPosBloqueado(id: number, motivo: string): void {
+    this.sql(`UPDATE mensagem SET pos_pendente = 2, pos_erro = ?, atualizado_em = ? WHERE id = ?`)
+      .run(motivo.slice(0, 1900), this.relogio(), id);
+  }
+
+  /**
+   * Documento aceito pelo WMS cuja ação local não está pendente nem bloqueada (ex.: foi enviado
+   * com a marcação desligada): volta a ficar pendente. Seguro porque a ação confere tudo antes.
+   */
+  reativarPosSeOrfao(entidade: Entidade, chave: string): boolean {
+    const r = this.sql(
+        `UPDATE mensagem SET pos_pendente = 1, pos_tentativas = 0, pos_proxima_em = 0, atualizado_em = ?
+          WHERE id = (SELECT MAX(id) FROM mensagem WHERE entidade = ? AND chave = ? AND operacao = 'upsert' AND estado = 'ENVIADO')
+            AND pos_pendente = 0`,
+      )
+      .run(this.relogio(), entidade, chave);
+    return Number(r.changes) > 0;
+  }
+
+  listarPosBloqueados(limite = 200): Mensagem[] {
+    return this.sql(`SELECT * FROM mensagem WHERE pos_pendente = 2 ORDER BY atualizado_em DESC LIMIT ?`)
+      .all(limite) as unknown as Mensagem[];
+  }
+
+  /** Devolve ações locais bloqueadas para nova avaliação (auditado). */
+  reavaliarPos(f: { chave?: string; usuario: string }): number {
+    const agora = this.relogio();
+    return this.transacao(() => {
+      const r = f.chave
+        ? this.sql(`UPDATE mensagem SET pos_pendente = 1, pos_tentativas = 0, pos_proxima_em = 0, atualizado_em = ? WHERE pos_pendente = 2 AND chave = ?`)
+            .run(agora, f.chave)
+        : this.sql(`UPDATE mensagem SET pos_pendente = 1, pos_tentativas = 0, pos_proxima_em = 0, atualizado_em = ? WHERE pos_pendente = 2`)
+            .run(agora);
+      this.sql(`INSERT INTO operacao_manual (ts, usuario, comando, filtro, afetados) VALUES (?, ?, 'reavaliar-marcacao', ?, ?)`)
+        .run(agora, f.usuario, JSON.stringify({ chave: f.chave ?? null }), Number(r.changes));
+      return Number(r.changes);
+    });
+  }
+
+  // ---------------------------------------------------------------- acompanhamento (E4)
+
+  /**
+   * Documentos aceitos pelo LogiTrack que ainda não estão em acompanhamento, com o conteúdo
+   * aceito (a versão ENVIADO mais recente).
+   */
+  documentosAceitosSemAcompanhamento(entidade: Entidade, limite = 1000): { chave: string; payload: Record<string, unknown>; hash: string }[] {
+    const linhas = this.sql(
+        `SELECT r.chave, r.hash, m.payload FROM registro r
+           JOIN mensagem m ON m.id = (SELECT MAX(x.id) FROM mensagem x WHERE x.entidade = r.entidade AND x.chave = r.chave
+                                        AND x.operacao = 'upsert' AND x.estado = 'ENVIADO')
+          WHERE r.entidade = ? AND r.cancelado_em IS NULL
+            AND NOT EXISTS (SELECT 1 FROM acompanhamento a WHERE a.entidade = r.entidade AND a.chave = r.chave)
+          LIMIT ?`,
+      )
+      .all(entidade, limite) as { chave: string; hash: string; payload: string }[];
+    return linhas.map((l) => ({ chave: l.chave, hash: l.hash, payload: JSON.parse(l.payload) as Record<string, unknown> }));
+  }
+
+  iniciarAcompanhamento(a: { entidade: Entidade; chave: string; origem: string; numero: number; payload: unknown; hash: string; assinatura?: string | null }): void {
+    const agora = this.relogio();
+    this.sql(
+        `INSERT INTO acompanhamento (entidade, chave, origem, numero, payload, hash, assinatura, desde)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT (entidade, chave) DO UPDATE SET payload = excluded.payload, hash = excluded.hash,
+           assinatura = COALESCE(excluded.assinatura, acompanhamento.assinatura), encerrado_em = NULL, motivo_fim = NULL,
+           ausente_ciclos = 0`,
+      )
+      .run(a.entidade, a.chave, a.origem, a.numero, JSON.stringify(a.payload), a.hash, a.assinatura ?? null, agora);
+  }
+
+  listarAcompanhamento(origem: string, limite = 100_000): {
+    entidade: Entidade; chave: string; origem: string; numero: number; payload: Record<string, unknown>; hash: string;
+    assinatura: string | null; ausente_ciclos: number; desde: number;
+  }[] {
+    const linhas = this.sql(
+        `SELECT entidade, chave, origem, numero, payload, hash, assinatura, ausente_ciclos, desde FROM acompanhamento
+          WHERE origem = ? AND encerrado_em IS NULL ORDER BY numero LIMIT ?`,
+      )
+      .all(origem, limite) as { payload: string }[];
+    return linhas.map((l) => ({ ...(l as never as object), payload: JSON.parse(l.payload) })) as never;
+  }
+
+  listarAcompanhamentoDe(entidade: Entidade, chave: string): { payload: Record<string, unknown>; hash: string; encerrado_em: number | null } | undefined {
+    const l = this.sql(`SELECT payload, hash, encerrado_em FROM acompanhamento WHERE entidade = ? AND chave = ?`).get(entidade, chave) as
+      { payload: string; hash: string; encerrado_em: number | null } | undefined;
+    return l ? { ...l, payload: JSON.parse(l.payload) as Record<string, unknown> } : undefined;
+  }
+
+  /** Conteúdo da última versão aceita pelo LogiTrack (enquanto o histórico existir). */
+  ultimoPayloadEnviado(entidade: Entidade, chave: string): Record<string, unknown> | undefined {
+    const l = this.sql(
+        `SELECT payload FROM mensagem WHERE entidade = ? AND chave = ? AND operacao = 'upsert' AND estado = 'ENVIADO' ORDER BY id DESC LIMIT 1`,
+      )
+      .get(entidade, chave) as { payload: string } | undefined;
+    return l ? (JSON.parse(l.payload) as Record<string, unknown>) : undefined;
+  }
+
+  atualizarAcompanhamento(entidade: Entidade, chave: string, campos: { assinatura?: string | null; ausente_ciclos?: number }): void {
+    const agora = this.relogio();
+    if (campos.assinatura !== undefined) {
+      this.sql(`UPDATE acompanhamento SET assinatura = ?, verificado_em = ? WHERE entidade = ? AND chave = ?`).run(campos.assinatura, agora, entidade, chave);
+    }
+    if (campos.ausente_ciclos !== undefined) {
+      this.sql(`UPDATE acompanhamento SET ausente_ciclos = ?, verificado_em = ? WHERE entidade = ? AND chave = ?`).run(campos.ausente_ciclos, agora, entidade, chave);
+    }
+  }
+
+  encerrarAcompanhamento(entidade: Entidade, chave: string, motivo: string): void {
+    this.sql(`UPDATE acompanhamento SET encerrado_em = ?, motivo_fim = ? WHERE entidade = ? AND chave = ? AND encerrado_em IS NULL`)
+      .run(this.relogio(), motivo, entidade, chave);
+  }
+
+  /** Encerra acompanhamentos antigos (ex.: NF 30 dias depois). */
+  encerrarAcompanhamentosAntigos(origem: string, dias: number, motivo: string): number {
+    const r = this.sql(`UPDATE acompanhamento SET encerrado_em = ?, motivo_fim = ? WHERE origem = ? AND encerrado_em IS NULL AND desde < ?`)
+      .run(this.relogio(), motivo, origem, this.relogio() - dias * 86_400_000);
+    return Number(r.changes);
+  }
+
+  resumoAcompanhamento(): { origem: string; ativos: number; encerrados: number }[] {
+    return this.sql(
+        `SELECT origem, SUM(CASE WHEN encerrado_em IS NULL THEN 1 ELSE 0 END) AS ativos,
+                SUM(CASE WHEN encerrado_em IS NULL THEN 0 ELSE 1 END) AS encerrados
+           FROM acompanhamento GROUP BY origem ORDER BY origem`,
+      )
+      .all() as never;
+  }
+
+  // ---------------------------------------------------------------- pendências (E4)
+
+  registrarPendencia(p: { entidade: Entidade; chave: string; codigo: string; mensagem: string }): 'nova' | 'existente' {
+    const agora = this.relogio();
+    const antes = this.sql(`SELECT resolvido_em FROM pendencia WHERE entidade = ? AND chave = ? AND codigo = ?`)
+      .get(p.entidade, p.chave, p.codigo) as { resolvido_em: number | null } | undefined;
+    this.sql(
+        `INSERT INTO pendencia (entidade, chave, codigo, mensagem, criado_em, atualizado_em)
+         VALUES (?, ?, ?, ?, ?, ?)
+         ON CONFLICT (entidade, chave, codigo) DO UPDATE SET mensagem = excluded.mensagem, atualizado_em = excluded.atualizado_em,
+           resolvido_em = NULL, criado_em = CASE WHEN pendencia.resolvido_em IS NULL THEN pendencia.criado_em ELSE excluded.criado_em END`,
+      )
+      .run(p.entidade, p.chave, p.codigo, p.mensagem.slice(0, 1900), agora, agora);
+    return antes && antes.resolvido_em === null ? 'existente' : 'nova';
+  }
+
+  resolverPendencia(entidade: Entidade, chave: string, codigo?: string): number {
+    const agora = this.relogio();
+    const r = codigo
+      ? this.sql(`UPDATE pendencia SET resolvido_em = ? WHERE entidade = ? AND chave = ? AND codigo = ? AND resolvido_em IS NULL`).run(agora, entidade, chave, codigo)
+      : this.sql(`UPDATE pendencia SET resolvido_em = ? WHERE entidade = ? AND chave = ? AND resolvido_em IS NULL`).run(agora, entidade, chave);
+    return Number(r.changes);
+  }
+
+  listarPendencias(f: { entidade?: string; codigo?: string; limite?: number } = {}): {
+    entidade: string; chave: string; codigo: string; mensagem: string; criado_em: number; atualizado_em: number;
+  }[] {
+    const cond: string[] = ['resolvido_em IS NULL'];
+    const args: SQLInputValue[] = [];
+    if (f.entidade) { cond.push('entidade = ?'); args.push(f.entidade); }
+    if (f.codigo) { cond.push('codigo = ?'); args.push(f.codigo); }
+    args.push(f.limite ?? 500);
+    return this.sql(`SELECT entidade, chave, codigo, mensagem, criado_em, atualizado_em FROM pendencia
+                      WHERE ${cond.join(' AND ')} ORDER BY criado_em LIMIT ?`)
+      .all(...args) as never;
+  }
+
+  resumoPendencias(): { entidade: string; codigo: string; total: number }[] {
+    return this.sql(`SELECT entidade, codigo, COUNT(*) AS total FROM pendencia WHERE resolvido_em IS NULL
+                      GROUP BY entidade, codigo ORDER BY entidade, total DESC`).all() as never;
+  }
+
+  // ---------------------------------------------------------------- consulta e suporte
+
+  resumo(): {
+    porEstado: { entidade: string; operacao: string; estado: string; total: number }[];
+    quarentenaPorMotivo: { erro_codigo: string; total: number }[];
+    maisAntigaPendenteMs: number | null;
+    posPendentes: number;
+    posBloqueados: number;
+    pendencias: number;
+  } {
+    const porEstado = this.sql(
+        `SELECT entidade, operacao, estado, COUNT(*) AS total FROM mensagem
+          WHERE estado NOT IN ('ENVIADO','DESCARTADO') OR atualizado_em >= ?
+          GROUP BY entidade, operacao, estado ORDER BY entidade, operacao, estado`,
+      )
+      .all(this.relogio() - 86_400_000) as { entidade: string; operacao: string; estado: string; total: number }[];
+    const quarentenaPorMotivo = this.sql(`SELECT erro_codigo, COUNT(*) AS total FROM mensagem WHERE estado = 'QUARENTENA' GROUP BY erro_codigo ORDER BY total DESC`)
+      .all() as { erro_codigo: string; total: number }[];
+    const antiga = this.sql(`SELECT MIN(criado_em) AS t FROM mensagem WHERE estado IN ('PENDENTE','AGUARDANDO_DEP','RETENTATIVA','ENVIANDO')`)
+      .get() as { t: number | null };
+    const pos = this.sql(`SELECT COUNT(*) AS n FROM mensagem WHERE pos_pendente = 1`).get() as { n: number };
+    const bloq = this.sql(`SELECT COUNT(*) AS n FROM mensagem WHERE pos_pendente = 2`).get() as { n: number };
+    const pend = this.sql(`SELECT COUNT(*) AS n FROM pendencia WHERE resolvido_em IS NULL`).get() as { n: number };
+    return {
+      porEstado,
+      quarentenaPorMotivo,
+      maisAntigaPendenteMs: antiga.t === null ? null : this.relogio() - antiga.t,
+      posPendentes: pos.n,
+      posBloqueados: bloq.n,
+      pendencias: pend.n,
+    };
+  }
+
+  listarQuarentena(f: { entidade?: string; codigo?: string; limite?: number } = {}): Mensagem[] {
+    const cond: string[] = [`estado = 'QUARENTENA'`];
+    const args: SQLInputValue[] = [];
+    if (f.entidade) { cond.push('entidade = ?'); args.push(f.entidade); }
+    if (f.codigo) { cond.push('erro_codigo = ?'); args.push(f.codigo); }
+    args.push(f.limite ?? 50);
+    return this.sql(`SELECT * FROM mensagem WHERE ${cond.join(' AND ')} ORDER BY atualizado_em DESC LIMIT ?`)
+      .all(...args) as unknown as Mensagem[];
+  }
+
+  /**
+   * Volta mensagens da quarentena para a fila. Cada reprocessamento incrementa a
+   * "geração" (usada para gerar uma Idempotency-Key nova no cancelamento) e fica auditado.
+   */
+  reprocessar(f: { entidade?: string; chave?: string; codigo?: string; usuario: string }): number {
+    this.filaMudou = true;
+    const cond: string[] = [`estado = 'QUARENTENA'`];
+    const args: SQLInputValue[] = [];
+    if (f.entidade) { cond.push('entidade = ?'); args.push(f.entidade); }
+    if (f.chave) { cond.push('chave = ?'); args.push(f.chave); }
+    if (f.codigo) { cond.push('erro_codigo = ?'); args.push(f.codigo); }
+    const agora = this.relogio();
+    return this.transacao(() => {
+      const r = this.sql(
+          `UPDATE mensagem SET estado = 'PENDENTE', tentativas = 0, geracao = geracao + 1, proxima_tentativa_em = 0,
+                  primeira_falha_em = NULL, aguardando_desde = NULL, atualizado_em = ?
+            WHERE ${cond.join(' AND ')}`,
+        )
+        .run(agora, ...args);
+      this.sql(`INSERT INTO operacao_manual (ts, usuario, comando, filtro, afetados) VALUES (?, ?, 'reprocessar', ?, ?)`)
+        .run(agora, f.usuario, JSON.stringify({ entidade: f.entidade, chave: f.chave, codigo: f.codigo }), Number(r.changes));
+      return Number(r.changes);
+    });
+  }
+
+  /** Apaga do histórico mensagens finalizadas há mais de `dias` (o registro do último envio fica). */
+  limparAntigas(dias: number): number {
+    this.filaMudou = true;
+    const r = this.sql(`DELETE FROM mensagem WHERE estado IN ('ENVIADO','DESCARTADO') AND pos_pendente = 0 AND atualizado_em < ?`)
+      .run(this.relogio() - dias * 86_400_000);
+    return Number(r.changes);
+  }
+
+  // ---------------------------------------------------------------- avisos de saneamento
+
+  /**
+   * Substitui os avisos de um registro neste ciclo de leitura. Avisos que deixaram de
+   * existir (o cliente corrigiu no Winthor) somem; os que continuam mantêm a data de início.
+   */
+  registrarAvisos(entidade: Entidade, chave: string, avisos: { codigo: string; mensagem: string }[], ciclo: number): void {
+    const agora = this.relogio();
+    this.transacao(() => {
+      const codigos = avisos.map((a) => a.codigo);
+      if (codigos.length === 0) {
+        this.sql(`DELETE FROM aviso_cadastro WHERE entidade = ? AND chave = ?`).run(entidade, chave);
+        return;
+      }
+      this.sql(`DELETE FROM aviso_cadastro WHERE entidade = ? AND chave = ? AND codigo NOT IN (${codigos.map(() => '?').join(',')})`)
+        .run(entidade, chave, ...codigos);
+      const up = this.sql(
+        `INSERT INTO aviso_cadastro (entidade, chave, codigo, mensagem, ciclo, primeiro_em, atualizado_em)
+         VALUES (?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT (entidade, chave, codigo) DO UPDATE SET mensagem = excluded.mensagem, ciclo = excluded.ciclo,
+           atualizado_em = excluded.atualizado_em`,
+      );
+      for (const a of avisos) up.run(entidade, chave, a.codigo, a.mensagem.slice(0, 1000), ciclo, agora, agora);
+    });
+  }
+
+  /** Ao fim de um ciclo completo: apaga avisos de registros que não vieram mais na leitura. */
+  encerrarCicloAvisos(entidade: Entidade, ciclo: number): number {
+    return Number(this.sql(`DELETE FROM aviso_cadastro WHERE entidade = ? AND ciclo <> ?`).run(entidade, ciclo).changes);
+  }
+
+  listarAvisos(f: { entidade?: string; codigo?: string; limite?: number } = {}): {
+    entidade: string; chave: string; codigo: string; mensagem: string; primeiro_em: number; atualizado_em: number;
+  }[] {
+    const cond: string[] = ['1 = 1'];
+    const args: SQLInputValue[] = [];
+    if (f.entidade) { cond.push('entidade = ?'); args.push(f.entidade); }
+    if (f.codigo) { cond.push('codigo = ?'); args.push(f.codigo); }
+    args.push(f.limite ?? 100_000);
+    return this.sql(`SELECT entidade, chave, codigo, mensagem, primeiro_em, atualizado_em FROM aviso_cadastro
+                 WHERE ${cond.join(' AND ')} ORDER BY entidade, codigo, chave LIMIT ?`)
+      .all(...args) as never;
+  }
+
+  resumoAvisos(): { entidade: string; codigo: string; total: number }[] {
+    return this.sql(`SELECT entidade, codigo, COUNT(*) AS total FROM aviso_cadastro GROUP BY entidade, codigo ORDER BY entidade, total DESC`)
+      .all() as never;
+  }
+
+  // ---------------------------------------------------------------- reenvio e exportação
+
+  /**
+   * Esquece o que o LogiTrack já confirmou para os registros escolhidos: na próxima leitura
+   * do Winthor eles são enviados de novo (ex.: depois de um ajuste no WMS).
+   * `avisoContem` filtra pelos registros cujo último envio terminou com aquele aviso.
+   */
+  esquecerRegistros(f: { entidade: Entidade; avisoContem?: string; usuario: string }): number {
+    this.filaMudou = true;
+    const agora = this.relogio();
+    return this.transacao(() => {
+      const r = f.avisoContem
+        ? this.sql(
+              `DELETE FROM registro WHERE entidade = ? AND chave IN (
+                 SELECT m.chave FROM mensagem m
+                  WHERE m.entidade = ? AND m.operacao = 'upsert' AND m.estado = 'ENVIADO' AND m.aviso LIKE ?
+                    AND m.id = (SELECT MAX(x.id) FROM mensagem x WHERE x.entidade = m.entidade AND x.chave = m.chave AND x.estado = 'ENVIADO'))`,
+            )
+            .run(f.entidade, f.entidade, `%${f.avisoContem}%`)
+        : this.sql(`DELETE FROM registro WHERE entidade = ?`).run(f.entidade);
+      this.sql(`INSERT INTO operacao_manual (ts, usuario, comando, filtro, afetados) VALUES (?, ?, 'reenviar', ?, ?)`)
+        .run(agora, f.usuario, JSON.stringify({ entidade: f.entidade, aviso: f.avisoContem ?? null }), Number(r.changes));
+      return Number(r.changes);
+    });
+  }
+
+  /** Último conteúdo enviado (ou a enviar) de cada registro de uma entidade. */
+  ultimosPayloads(entidade: Entidade): { chave: string; estado: Estado; payload: Record<string, unknown> }[] {
+    const linhas = this.sql(
+        `SELECT m.chave, m.estado, m.payload FROM mensagem m
+          WHERE m.entidade = ? AND m.operacao = 'upsert' AND m.estado <> 'DESCARTADO'
+            AND m.id = (SELECT MAX(x.id) FROM mensagem x WHERE x.entidade = m.entidade AND x.chave = m.chave
+                         AND x.operacao = 'upsert' AND x.estado <> 'DESCARTADO')
+          ORDER BY m.chave`,
+      )
+      .all(entidade) as { chave: string; estado: Estado; payload: string }[];
+    return linhas.map((l) => ({ chave: l.chave, estado: l.estado, payload: JSON.parse(l.payload) as Record<string, unknown> }));
+  }
+
+  verificarIntegridade(): string {
+    const r = this.sql('PRAGMA integrity_check').get() as Record<string, string>;
+    return Object.values(r)[0] ?? 'desconhecido';
+  }
+}

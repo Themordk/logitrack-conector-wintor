@@ -1,0 +1,271 @@
+/**
+ * Gateway falso para testes: imita o integration-gateway v1.18 do LogiTrack.
+ * - Limite de lote por entidade (parceiros 200, produtos 100, demais 50), "Max N itens".
+ * - Resposta 207 com resultado por item; referências resolvidas por codigo_erp.
+ * - Cancelamento com Idempotency-Key.
+ * - Falhas injetáveis por roteiro (status, atraso, cabeçalhos).
+ */
+import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
+import { randomUUID } from 'node:crypto';
+import type { AddressInfo } from 'node:net';
+
+export interface Falha {
+  status: number;
+  corpo?: unknown;
+  cabecalhos?: Record<string, string>;
+  atrasoMs?: number;
+}
+
+export interface Chamada {
+  metodo: string;
+  caminho: string;
+  corpo: any;
+  cabecalhos: Record<string, string | string[] | undefined>;
+}
+
+const LIMITES: Record<string, number> = { parceiros: 200, produtos: 100 };
+
+/** [campo, segmento da entidade citada, rótulo do erro] */
+const OBRIGATORIAS: Record<string, [string, string, string][]> = {
+  produtos: [['parceiro_codigo_erp', 'parceiros', 'Parceiro']],
+  'documentos-entrada': [['parceiro_codigo_erp', 'parceiros', 'Parceiro'], ['tipo_entrada_codigo_erp', 'tipos-entrada', 'Tipo entrada']],
+  'documentos-saida': [['parceiro_codigo_erp', 'parceiros', 'Parceiro'], ['tipo_saida_codigo_erp', 'tipos-saida', 'Tipo saida']],
+};
+const OPCIONAIS: Record<string, [string, string][]> = {
+  parceiros: [['rota_codigo_erp', 'rotas']],
+  produtos: [['grupo_codigo_erp', 'grupos']],
+  'documentos-saida': [['rota_codigo_erp', 'rotas']],
+};
+
+export interface DocumentoWms {
+  id: string;
+  codigo_erp: string;
+  id_alteracao: string | null;
+  numero_pedido?: number;
+  numero_nota?: string;
+  status: number;
+  itens: { codigo_erp_produto: string; quantidade: number }[];
+}
+
+export class GatewayFalso {
+  private servidor!: Server;
+  url = '';
+  apiKey = 'chave-valida';
+  chamadas: Chamada[] = [];
+  emVoo = 0;
+  maxEmVoo = 0;
+  /** Respostas forçadas para as próximas requisições de POST (fila FIFO). */
+  roteiro: Falha[] = [];
+  /** Atraso aplicado a todo POST. */
+  atrasoMs = 0;
+  /** codigo_erp -> mensagem de erro do item. */
+  errosPorCodigo = new Map<string, string>();
+  /** Limite de lote forçado (simula servidor mais restrito). */
+  limiteForcado: number | null = null;
+  saudeOk = true;
+  /** entidade (segmento da URL) -> codigo_erp -> id */
+  gravados = new Map<string, Map<string, string>>();
+  /** Respostas do cancelamento por codigo_erp (FIFO). */
+  roteiroCancelamento = new Map<string, Falha[]>();
+  idempotencia = new Map<string, { status: number; corpo: unknown }>();
+  /** true = imita o WMS antes da migração: embalagem com fator fracionado é recusada em silêncio. */
+  fatorInteiroApenas = false;
+  /** Embalagens gravadas: "produto:ean" -> fator. */
+  embalagensGravadas = new Map<string, number>();
+  /** Vínculos opcionais que o gateway descartou em silêncio (referência ainda inexistente). */
+  vinculosPerdidos: string[] = [];
+  /** Ordem em que cada registro foi gravado: "entidade:codigo". */
+  ordemGravacao: string[] = [];
+  /** Documentos gravados (como o WMS guarda): entidade -> codigo_erp -> documento. */
+  documentos = new Map<string, Map<string, DocumentoWms>>();
+  /** Respostas forçadas para os próximos GET de documento (FIFO). */
+  roteiroGet: Falha[] = [];
+  /** Muda o documento gravado logo antes de responder o próximo GET (FIFO): devolve a cópia alterada. */
+  antesDoGet: ((d: DocumentoWms) => Partial<DocumentoWms>)[] = [];
+  /** Produtos inativos no WMS (documento que os cita é recusado inteiro, como na v13). */
+  produtosInativos = new Set<string>();
+
+  documento(entidade: 'documentos-saida' | 'documentos-entrada', codigo: string): DocumentoWms | undefined {
+    return this.documentos.get(entidade)?.get(codigo);
+  }
+
+  private referenciasObrigatoriasFaltando(entidade: string, it: any): string | null {
+    for (const [campo, alvo, rotulo] of OBRIGATORIAS[entidade] ?? []) {
+      if (it[campo] && !this.gravado(alvo, it[campo])) return `${rotulo} '${it[campo]}' nao encontrado.`;
+    }
+    if (entidade.startsWith('documentos-')) {
+      const faltam = (it.itens ?? []).filter((i: any) => !this.gravado('produtos', i.produto_codigo_erp)).map((i: any) => i.produto_codigo_erp);
+      if (faltam.length) return `ITEMS_INVALID: produto(s) nao encontrado(s): ${faltam.join(', ')}`;
+    }
+    return null;
+  }
+
+  async iniciar(): Promise<void> {
+    this.servidor = createServer((req, res) => void this.atender(req, res));
+    await new Promise<void>((r) => this.servidor.listen(0, '127.0.0.1', () => r()));
+    this.url = `http://127.0.0.1:${(this.servidor.address() as AddressInfo).port}`;
+  }
+
+  async parar(): Promise<void> {
+    this.servidor.closeAllConnections();
+    await new Promise<void>((r) => this.servidor.close(() => r()));
+  }
+
+  posts(): Chamada[] {
+    return this.chamadas.filter((c) => c.metodo === 'POST');
+  }
+
+  gravado(entidade: string, codigo: string): boolean {
+    return this.gravados.get(entidade)?.has(codigo) ?? false;
+  }
+
+  private responder(res: ServerResponse, status: number, corpo: unknown, cab: Record<string, string> = {}): void {
+    res.writeHead(status, { 'content-type': 'application/json', ...cab });
+    res.end(JSON.stringify(corpo));
+  }
+
+  private async atender(req: IncomingMessage, res: ServerResponse): Promise<void> {
+    let texto = '';
+    for await (const c of req) texto += c;
+    const corpo = texto ? JSON.parse(texto) : null;
+    const url = new URL(req.url ?? '/', 'http://x');
+    const caminho = url.pathname;
+    this.chamadas.push({ metodo: req.method ?? '', caminho: caminho + url.search, corpo, cabecalhos: req.headers });
+
+    if (req.method === 'GET' && caminho === '/health') {
+      return this.responder(res, this.saudeOk ? 200 : 503, { success: this.saudeOk, data: { status: this.saudeOk ? 'ok' : 'down' } });
+    }
+    if (req.headers['x-api-key'] !== this.apiKey) {
+      return this.responder(res, 401, { success: false, error: { code: 'AUTH_INVALID', message: 'x-api-key invalida.' } });
+    }
+    if (req.method === 'GET') {
+      const partesGet = caminho.split('/').filter(Boolean);
+      if (partesGet[0] === 'movements' && partesGet[2] && !partesGet[3]) {
+        const forcadaGet = this.roteiroGet.shift();
+        if (forcadaGet) return this.responder(res, forcadaGet.status, forcadaGet.corpo ?? { success: false, error: { code: 'X', message: 'forcada' } });
+        const gravado = this.documento(partesGet[1] as 'documentos-saida', decodeURIComponent(partesGet[2]));
+        const ajuste = gravado ? this.antesDoGet.shift() : undefined;
+        const d = gravado && ajuste ? { ...gravado, ...ajuste(gravado) } : gravado;
+        if (!d || d.status === 99) return this.responder(res, 404, { success: false, error: { code: 'NOT_FOUND', message: 'Doc nao encontrado.' } });
+        const itensChave = partesGet[1] === 'documentos-saida' ? 'documento_saida_item' : 'documento_entrada_item';
+        return this.responder(res, 200, {
+          success: true,
+          data: { id: d.id, codigo_erp: d.codigo_erp, id_alteracao: d.id_alteracao, numero_pedido: d.numero_pedido, numero_nota: d.numero_nota, status: d.status,
+            [itensChave]: d.itens.map((i) => ({ id: randomUUID(), produto_id: randomUUID(), ...i })) },
+        });
+      }
+      return this.responder(res, 200, { success: true, data: [] });
+    }
+
+    this.emVoo++;
+    this.maxEmVoo = Math.max(this.maxEmVoo, this.emVoo);
+    try {
+      const forcada = this.roteiro.shift();
+      const atraso = forcada?.atrasoMs ?? this.atrasoMs;
+      if (atraso) await new Promise((r) => setTimeout(r, atraso));
+      if (forcada) return this.responder(res, forcada.status, forcada.corpo ?? { success: false, error: { code: 'X', message: 'forcada' } }, forcada.cabecalhos);
+
+      const partes = caminho.split('/').filter(Boolean); // [grupo, entidade, (batch|codigo), (cancel)]
+      const entidade = partes[1] ?? '';
+      if (partes[3] === 'cancel') return this.cancelar(req, res, entidade, decodeURIComponent(partes[2] ?? ''));
+      if (partes[2] !== 'batch') return this.responder(res, 404, { success: false, error: { code: 'NOT_FOUND', message: 'rota' } });
+
+      const itens: any[] = corpo?.items;
+      const limite = this.limiteForcado ?? LIMITES[entidade] ?? 50;
+      if (!Array.isArray(itens) || itens.length === 0) return this.responder(res, 400, { success: false, error: { code: 'VALIDATION_ERROR', message: 'Campo items deve ser um array.' } });
+      if (itens.length > limite) return this.responder(res, 400, { success: false, error: { code: 'VALIDATION_ERROR', message: `Max ${limite} itens. Recebido: ${itens.length}.` } });
+
+      const mapa = this.gravados.get(entidade) ?? new Map<string, string>();
+      this.gravados.set(entidade, mapa);
+      let created = 0, errors = 0;
+      const results = itens.map((it) => {
+        const extra = it.id_alteracao !== undefined ? { id_alteracao: String(it.id_alteracao) } : {};
+        const erro = this.errosPorCodigo.get(it.codigo_erp);
+        if (erro) { errors++; return { codigo_erp: it.codigo_erp, ...extra, status: 'error', error: erro }; }
+        // Referências obrigatórias: erro (como o gateway real).
+        const faltando = this.referenciasObrigatoriasFaltando(entidade, it);
+        if (faltando) { errors++; return { codigo_erp: it.codigo_erp, ...extra, status: 'error', error: faltando }; }
+        // Referências opcionais: o gateway real grava SEM o vínculo e responde "created".
+        for (const [campo, alvo] of OPCIONAIS[entidade] ?? []) {
+          if (it[campo] && !this.gravado(alvo, it[campo])) this.vinculosPerdidos.push(`${entidade} ${it.codigo_erp}: ${campo}=${it[campo]}`);
+        }
+        const chave = `${it.codigo_erp}#${extra.id_alteracao ?? ''}`;
+        if (partes[0] === 'movements') {
+          // Gravação atômica (v13): produto inativo -> documento inteiro recusado.
+          const inativos = (it.itens ?? []).filter((i: any) => this.produtosInativos.has(i.produto_codigo_erp));
+          if (inativos.length) {
+            errors++;
+            return { codigo_erp: it.codigo_erp, ...extra, status: 'error', code: 'ITEMS_INVALID',
+              error: `Documento ${it.codigo_erp} recusado: ${inativos.length} de ${(it.itens ?? []).length} item(ns) com erro. Nada foi gravado.`,
+              details: inativos.map((i: any) => ({ produto_codigo_erp: i.produto_codigo_erp, codigo: 'PRODUTO_INATIVO' })) };
+          }
+          const docs = this.documentos.get(entidade) ?? new Map<string, DocumentoWms>();
+          this.documentos.set(entidade, docs);
+          const existente = docs.get(it.codigo_erp);
+          if (existente && existente.status !== 9) {
+            return { codigo_erp: it.codigo_erp, ...extra, status: 'already_exists', id: existente.id, status_documento: existente.status };
+          }
+          const somados = new Map<string, number>();
+          for (const i of it.itens ?? []) somados.set(i.produto_codigo_erp, (somados.get(i.produto_codigo_erp) ?? 0) + Number(i.quantidade));
+          const doc: DocumentoWms = {
+            id: randomUUID(), codigo_erp: it.codigo_erp, id_alteracao: extra.id_alteracao ?? null, status: 0,
+            numero_pedido: it.numero_pedido, numero_nota: it.numero_nota,
+            itens: [...somados].map(([codigo_erp_produto, quantidade]) => ({ codigo_erp_produto, quantidade })),
+          };
+          docs.set(it.codigo_erp, doc);
+          mapa.set(chave, doc.id);
+          mapa.set(it.codigo_erp, doc.id);
+          this.ordemGravacao.push(`${entidade}:${it.codigo_erp}`);
+          created++;
+          return { codigo_erp: it.codigo_erp, ...extra, status: 'created', id: doc.id, itens: { recebidos: (it.itens ?? []).length, gravados: doc.itens.length, com_erro: 0 } };
+        }
+        const id = mapa.get(chave) ?? randomUUID();
+        mapa.set(chave, id);
+        mapa.set(it.codigo_erp, id);
+        this.ordemGravacao.push(`${entidade}:${it.codigo_erp}`);
+        created++;
+        let emb: { processadas: number; erros: number } | undefined;
+        if (Array.isArray(it.embalagens)) {
+          emb = { processadas: 0, erros: 0 };
+          for (const e of it.embalagens) {
+            if (!e.ean || !e.fator || !e.embalagem || (this.fatorInteiroApenas && !Number.isInteger(e.fator))) { emb.erros++; continue; }
+            this.embalagensGravadas.set(`${it.codigo_erp}:${e.ean}`, e.fator);
+            emb.processadas++;
+          }
+        }
+        return { codigo_erp: it.codigo_erp, ...extra, status: 'created', id, ...(emb ? { embalagens: emb } : {}) };
+      });
+      return this.responder(res, 207, {
+        success: true,
+        data: { total: itens.length, created, updated: 0, errors, results },
+        metadata: { request_id: randomUUID(), timestamp: new Date().toISOString(), processing_ms: 12 },
+      });
+    } finally {
+      this.emVoo--;
+    }
+  }
+
+  private cancelar(req: IncomingMessage, res: ServerResponse, entidade: string, codigo: string): void {
+    const chave = String(req.headers['idempotency-key'] ?? '');
+    if (chave && this.idempotencia.has(chave)) {
+      const r = this.idempotencia.get(chave)!;
+      return this.responder(res, r.status, r.corpo);
+    }
+    const fila = this.roteiroCancelamento.get(codigo);
+    const forcada = fila?.shift();
+    if (forcada) {
+      // RETRY_LATER não é guardado (nada foi alterado); recusas sim.
+      if (chave && forcada.status !== 409) this.idempotencia.set(chave, { status: forcada.status, corpo: forcada.corpo });
+      return this.responder(res, forcada.status, forcada.corpo, forcada.cabecalhos);
+    }
+    if (!this.gravado(entidade, codigo)) return this.responder(res, 404, { success: false, error: { code: 'NOT_FOUND', message: 'nao encontrado' } });
+    const doc = this.documento(entidade as 'documentos-saida', codigo);
+    if (doc) {
+      if (doc.status === 9) return this.responder(res, 200, { success: true, data: { codigo_erp: codigo, status: 'already_cancelled', success: true } });
+      doc.status = 9;
+    }
+    const corpo = { success: true, data: { codigo_erp: codigo, status: 'cancelled', success: true }, metadata: { request_id: randomUUID() } };
+    if (chave) this.idempotencia.set(chave, { status: 200, corpo });
+    return this.responder(res, 200, corpo);
+  }
+}
