@@ -97,7 +97,15 @@ jobs:
             Get-WinEvent -LogName System, Application -MaxEvents 30 | Format-List TimeCreated, ProviderName, Message
             throw 'o serviço não respondeu'
           }
+          # Parada pedida no instante do início: o Windows recusa o primeiro pedido
+          for ($n = 1; $n -le 3; $n++) {
+            ./saida/conector.exe parar-servico
+            if ((Get-Service LogiTrackConectorWinthor).Status -ne 'Stopped') { throw 'o serviço não parou' }
+            ./saida/conector.exe iniciar-servico
+          }
           ./saida/conector.exe remover-servico
+          Start-Sleep -Seconds 2
+          if (Get-Service LogiTrackConectorWinthor -ErrorAction SilentlyContinue) { throw 'o serviço continua instalado' }
           Remove-Item saida/nssm.exe
       - uses: actions/upload-artifact@v5
         with:

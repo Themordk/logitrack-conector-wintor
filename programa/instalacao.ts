@@ -82,12 +82,28 @@ export function servicoInstalado(): boolean {
   }
 }
 
-export function pararServico(): void {
+function estadoServico(): string {
+  // Os nomes dos estados não são traduzidos pelo Windows.
+  return /\b(STOPPED|START_PENDING|STOP_PENDING|RUNNING|PAUSED|PAUSE_PENDING|CONTINUE_PENDING)\b/.exec(sistema('sc', ['query', NOME_SERVICO]))?.[1] ?? 'DESCONHECIDO';
+}
+
+/**
+ * Para o serviço e só volta quando ele estiver parado. Um pedido de parada feito logo depois
+ * do início é recusado pelo Windows, por isso insiste até valer.
+ */
+export function pararServico(limiteMs = 90_000): void {
   if (!servicoInstalado()) return;
-  try {
-    sistema('net', ['stop', NOME_SERVICO]); // só volta depois de parar
-  } catch {
-    // já estava parado
+  const fim = Date.now() + limiteMs;
+  for (;;) {
+    if (estadoServico() === 'STOPPED') return;
+    try {
+      sistema('net', ['stop', NOME_SERVICO]);
+    } catch {
+      // ainda iniciando, ou já parando: confere o estado de novo
+    }
+    if (estadoServico() === 'STOPPED') return;
+    if (Date.now() > fim) throw new Error(`O serviço não parou em ${Math.round(limiteMs / 1000)} segundos (estado ${estadoServico()}).`);
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1_000);
   }
 }
 

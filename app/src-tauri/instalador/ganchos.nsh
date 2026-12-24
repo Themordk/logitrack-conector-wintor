@@ -25,6 +25,11 @@ FunctionEnd
 
 ; O net stop só volta depois de o serviço parar (até 60 s: termina o envio em andamento).
 !macro LtPararServico
+  ; O próprio conector insiste até parar (um pedido logo depois do início é recusado pelo Windows)
+  ${If} ${FileExists} "${LT_EXE_SERVICO}"
+    nsExec::ExecToLog '"${LT_EXE_SERVICO}" parar-servico'
+    Pop $R0
+  ${EndIf}
   nsExec::ExecToLog '"$SYSDIR\net.exe" stop ${LT_SERVICO}'
   Pop $R0
 !macroend
