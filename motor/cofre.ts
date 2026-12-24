@@ -134,7 +134,15 @@ export const recursosWindows: RecursosSistema = {
     }
   },
   restringirAcesso(caminho, sids) {
-    executar('icacls', [caminho, '/inheritance:r', '/grant:r', ...sids.map((s) => `*${s}:F`)]);
+    const restringir = (lista: string[]) => executar('icacls', [caminho, '/inheritance:r', '/grant:r', ...lista.map((s) => `*${s}:F`)]);
+    try {
+      restringir(sids);
+    } catch (e) {
+      // Sem o serviço registrado, a conta dele ainda não existe para o Windows.
+      const semServico = sids.filter((s) => s !== sidDoServico(NOME_SERVICO));
+      if (semServico.length === sids.length) throw e;
+      restringir(semServico);
+    }
   },
 };
 

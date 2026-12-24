@@ -36,7 +36,7 @@ import { gerarScripts } from '../winthor/sql.js';
 import { autoteste } from './autoteste.js';
 import { hospedar } from './hospedeiro.js';
 import { importarInstalacaoAntiga } from './importacao.js';
-import { instalarServico, protegerPastaDados, removerServico } from './instalacao.js';
+import { iniciarServico, instalarServico, protegerPastaDados, removerServico } from './instalacao.js';
 import { lerCadastros, type ContagemEntidade } from '../winthor/leitores/cadastros.js';
 import { acompanharPedidos, lerNfEntrada, lerPedidos, type ContagemMovimentos } from '../winthor/leitores/movimentos.js';
 import { ENTIDADES_CADASTRO, exportarCsv } from '../winthor/exportar.js';
@@ -229,7 +229,7 @@ function cmdGerarSql(op: Opcoes): number {
 }
 
 function cmdImportar(op: Opcoes): number {
-  protegerPastaDados(pastaDados());
+  protegerPastaDados();
   const r = importarInstalacaoAntiga({ origem: texto(op, 'pasta'), destino: pastaDados() });
   console.log(op.json ? JSON.stringify(r) : r.mensagem);
   // Não achar ou já estar configurado é normal numa instalação; só o antigo aberto pede ação.
@@ -574,7 +574,7 @@ Comandos:
                                   scripts do Oracle prontos para este cliente
   autoteste [--json]              confere se o programa funciona neste computador
   importar-04 [--pasta P]         traz a configuração e a fila da instalação manual 0.4
-  instalar-servico | remover-servico
+  instalar-servico [--sem-iniciar] | iniciar-servico | remover-servico
                                   registro no Windows (usado pelo instalador)
   versao
 
@@ -603,7 +603,8 @@ async function principal(): Promise<number> {
     case 'autoteste': return cmdAutoteste(op);
     case 'gerar-sql': return cmdGerarSql(op);
     case 'importar-04': return cmdImportar(op);
-    case 'instalar-servico': instalarServico(); console.log('Serviço registrado e iniciado.'); return 0;
+    case 'instalar-servico': instalarServico({ iniciar: !op['sem-iniciar'] }); console.log(`Serviço registrado${op['sem-iniciar'] ? '' : ' e iniciado'}.`); return 0;
+    case 'iniciar-servico': iniciarServico(); console.log('Serviço iniciado.'); return 0;
     case 'remover-servico': removerServico(); console.log('Serviço removido.'); return 0;
     case 'versao': console.log(VERSAO_CONECTOR); return 0;
     default: return ajuda();

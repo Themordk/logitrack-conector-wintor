@@ -42,6 +42,20 @@ FunctionEnd
   Push $R0
   Push $R1
 
+  ; Registra antes de importar: a conta do serviço só existe depois do registro,
+  ; e os segredos importados precisam ser liberados para ela.
+  DetailPrint "Registrando o serviço"
+  nsExec::ExecToStack '"${LT_EXE_SERVICO}" instalar-servico --sem-iniciar'
+  Pop $R0
+  Pop $R1
+  DetailPrint "$R1"
+  ${If} $R0 != 0
+    ${IfNot} ${Silent}
+      MessageBox MB_ICONEXCLAMATION|MB_OK "Os arquivos foram instalados, mas o serviço não foi registrado.$\n$\n$R1"
+    ${EndIf}
+    SetErrorLevel 3
+  ${EndIf}
+
   DetailPrint "Procurando uma instalação manual da versão 0.4"
   nsExec::ExecToStack '"${LT_EXE_SERVICO}" importar-04'
   Pop $R0
@@ -54,16 +68,13 @@ FunctionEnd
     SetErrorLevel 5
   ${EndIf}
 
-  DetailPrint "Registrando e iniciando o serviço"
-  nsExec::ExecToStack '"${LT_EXE_SERVICO}" instalar-servico'
+  DetailPrint "Iniciando o serviço"
+  nsExec::ExecToStack '"${LT_EXE_SERVICO}" iniciar-servico'
   Pop $R0
   Pop $R1
-  DetailPrint "$R1"
   ${If} $R0 != 0
-    ${IfNot} ${Silent}
-      MessageBox MB_ICONEXCLAMATION|MB_OK "Os arquivos foram instalados, mas o serviço não foi registrado.$\n$\n$R1"
-    ${EndIf}
-    SetErrorLevel 3
+    DetailPrint "$R1"
+    SetErrorLevel 4
   ${EndIf}
 
   DetailPrint "Configurando o ícone ao lado do relógio para abrir com o Windows"

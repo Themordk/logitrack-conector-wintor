@@ -56,7 +56,9 @@ export function liberarLeitura(arquivo: string): void {
 export function protegerPastaDados(base = pastaDados()): void {
   for (const p of ['config', 'dados', 'copias', 'logs']) mkdirSync(join(base, p), { recursive: true });
   if (!WINDOWS) return;
-  icacls([base, '/inheritance:r', '/grant:r', `${SISTEMA}:(OI)(CI)F`, `${ADMINISTRADORES}:(OI)(CI)F`, `${SERVICO}:(OI)(CI)M`, `${USUARIOS}:(RX)`]);
+  // A conta do serviço só existe depois que ele é registrado.
+  const servico = servicoInstalado() ? [`${SERVICO}:(OI)(CI)M`] : [];
+  icacls([base, '/inheritance:r', '/grant:r', `${SISTEMA}:(OI)(CI)F`, `${ADMINISTRADORES}:(OI)(CI)F`, ...servico, `${USUARIOS}:(RX)`]);
   icacls([join(base, 'logs'), '/grant:r', `${USUARIOS}:(OI)(CI)RX`]);
 }
 
@@ -89,10 +91,10 @@ export function pararServico(): void {
   }
 }
 
-export function instalarServico(): void {
+/** Registra (ou atualiza) o serviço, libera a pasta de dados para a conta dele e, se pedido, inicia. */
+export function instalarServico(op: { iniciar: boolean }): void {
   if (!WINDOWS) throw new Error('O serviço só pode ser registrado no Windows.');
   if (!EMPACOTADO) throw new Error('Use o programa instalado (conector.exe) para registrar o serviço.');
-  protegerPastaDados();
   pararServico();
   const logs = join(pastaDados(), 'logs');
   if (!servicoInstalado()) chamarNssm('install', NOME_SERVICO, process.execPath, 'servico');
@@ -114,8 +116,13 @@ export function instalarServico(): void {
   ];
   for (const a of ajustes) chamarNssm('set', NOME_SERVICO, ...a);
   sistema('sc', ['config', NOME_SERVICO, 'obj=', CONTA_SERVICO, 'password=', '']);
+  protegerPastaDados();
   // Cai mais de uma vez: o Windows também tenta de novo.
   sistema('sc', ['failure', NOME_SERVICO, 'reset=', '86400', 'actions=', 'restart/60000/restart/60000/restart/300000']);
+  if (op.iniciar) iniciarServico();
+}
+
+export function iniciarServico(): void {
   sistema('sc', ['start', NOME_SERVICO]);
 }
 
