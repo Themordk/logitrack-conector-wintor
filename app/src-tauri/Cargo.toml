@@ -1,0 +1,33 @@
+[package]
+name = "core-logitrack-conector"
+version = "0.5.0"
+description = "CORE LogiTrack - Conector Winthor: janela, ícone na bandeja e ponte com o serviço"
+authors = ["CORE LogiTrack"]
+edition = "2021"
+rust-version = "1.77"
+
+[lib]
+name = "conector_app"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = ["tray-icon", "image-png"] }
+tauri-plugin-single-instance = "2"
+tauri-plugin-notification = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+ureq = { version = "2", default-features = false, features = ["json"] }
+zip = { version = "2", default-features = false, features = ["deflate"] }
+
+[target.'cfg(windows)'.dependencies]
+winreg = "0.52"
+
+[profile.release]
+codegen-units = 1
+lto = true
+opt-level = "s"
+panic = "abort"
+strip = true

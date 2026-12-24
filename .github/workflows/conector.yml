@@ -90,3 +90,106 @@ jobs:
             saida/sql/
           retention-days: 7
           if-no-files-found: error
+
+  aplicativo:
+    name: Aplicativo — telas
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: app
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: app/package-lock.json
+      - run: npm ci
+      - run: npx tsc --noEmit
+      - run: npm test
+      - run: npx vite build
+
+  instalador:
+    name: Instalador (Windows)
+    needs: [executavel, aplicativo]
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: app/package-lock.json
+      - uses: actions/download-artifact@v5
+        with:
+          name: conector-exe
+          path: saida
+      - name: NSSM, serviço e scripts nos recursos do instalador
+        shell: pwsh
+        run: |
+          ./.github/scripts/obter-nssm.ps1
+          Copy-Item saida/conector.exe app/src-tauri/recursos/
+          Copy-Item saida/sql app/src-tauri/recursos/sql -Recurse
+          Copy-Item exemplos/conector.exemplo.json app/src-tauri/recursos/
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: app/src-tauri
+      - name: Testes do aplicativo (Rust no Windows)
+        working-directory: app/src-tauri
+        run: cargo test
+      - name: Compilar o aplicativo e o instalador
+        working-directory: app
+        run: |
+          npm ci
+          npx tauri build
+      - name: Nome e sha256 do instalador
+        id: setup
+        shell: pwsh
+        run: |
+          $versao = (Get-Content app/src-tauri/tauri.conf.json | ConvertFrom-Json).version
+          $gerado = Get-ChildItem app/src-tauri/target/release/bundle/nsis -Filter *-setup.exe | Select-Object -First 1
+          New-Item -ItemType Directory -Force pronto | Out-Null
+          $nome = "CORE-LogiTrack-Conector-Winthor-Setup-$versao.exe"
+          Copy-Item $gerado.FullName "pronto/$nome"
+          $hash = (Get-FileHash "pronto/$nome" -Algorithm SHA256).Hash.ToLower()
+          "$hash  $nome" | Out-File -Encoding ascii "pronto/$nome.sha256"
+          Write-Host "$nome · $([math]::Round((Get-Item "pronto/$nome").Length / 1MB, 1)) MB · sha256 $hash"
+          "arquivo=pronto/$nome" >> $env:GITHUB_OUTPUT
+      - name: Instalar, derrubar, reiniciar, atualizar e desinstalar
+        shell: pwsh
+        run: ./.github/scripts/teste-instalador.ps1 -Setup ${{ steps.setup.outputs.arquivo }}
+      - uses: actions/upload-artifact@v5
+        with:
+          name: instalador
+          path: pronto/
+          retention-days: 30
+          if-no-files-found: error
+
+  publicar:
+    name: Publicar versão (teste ou final)
+    # Teste: commit com [publicar-teste] na mensagem. Final: rodar na main com versao_final.
+    if: >-
+      contains(github.event.head_commit.message, '[publicar-teste]') ||
+      (github.event_name == 'workflow_dispatch' && inputs.versao_final && github.ref == 'refs/heads/main')
+    needs: [instalador, oracle]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v5
+        with:
+          name: instalador
+          path: pronto
+      - name: Criar a versão com o instalador
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FINAL: ${{ github.event_name == 'workflow_dispatch' && inputs.versao_final }}
+        run: |
+          VERSAO=$(ls pronto/*.exe | sed -E 's/.*Setup-(.*)\.exe/\1/')
+          if [ "$FINAL" = "true" ]; then TAG="v${VERSAO}"; EXTRA=""; TITULO="Conector Winthor $TAG"
+          else TAG="v${VERSAO}-teste.${GITHUB_RUN_NUMBER}"; EXTRA="--prerelease"; TITULO="Conector Winthor $TAG (teste)"; fi
+          gh release create "$TAG" pronto/* --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" $EXTRA --title "$TITULO" \
+            --notes "Instalador para Windows 10, 11 e Server (64 bits), sem assinatura digital: o Windows pode mostrar o aviso do SmartScreen (Mais informações › Executar assim mesmo). Confira o arquivo com o sha256 ao lado. Novidades no CHANGELOG.md."

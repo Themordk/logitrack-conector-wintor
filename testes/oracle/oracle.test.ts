@@ -109,7 +109,7 @@ test('cadastros: tudo do Winthor chega ao WMS, com caixa e cidade', async () => 
   const rel = await lerCadastros(ctx());
   await enviar();
   assert.equal(rel.produto?.lidos, PRODUTOS);
-  assert.equal(gw.gravados.get('produtos')!.size, PRODUTOS);
+  assert.equal(new Set(gw.ordemGravacao.filter((x) => x.startsWith('produtos:'))).size, PRODUTOS);
   assert.deepEqual(gw.vinculosPerdidos, []);
   const produto = fila.ultimaMensagem('produto', 'WTH-PROD-1')!;
   const p = JSON.parse(produto.payload!);

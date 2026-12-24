@@ -1,0 +1,77 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "CORE LogiTrack - Conector Winthor",
+  "mainBinaryName": "CORE-LogiTrack-Conector-Winthor",
+  "version": "0.5.0",
+  "identifier": "br.com.corelogitrack.conector-winthor",
+  "build": {
+    "beforeDevCommand": "npm run dev",
+    "devUrl": "http://127.0.0.1:1421",
+    "beforeBuildCommand": "npm run build",
+    "frontendDist": "../dist"
+  },
+  "app": {
+    "withGlobalTauri": false,
+    "windows": [
+      {
+        "label": "main",
+        "title": "CORE LogiTrack - Conector Winthor",
+        "width": 960,
+        "height": 700,
+        "minWidth": 860,
+        "minHeight": 560,
+        "center": true,
+        "visible": false,
+        "backgroundColor": "#09101d",
+        "theme": "Dark"
+      }
+    ],
+    "security": {
+      "csp": "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; font-src 'self' data:; connect-src ipc: http://ipc.localhost"
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": [
+      "nsis"
+    ],
+    "publisher": "CORE LogiTrack",
+    "copyright": "CORE LogiTrack",
+    "category": "Business",
+    "shortDescription": "Conector entre o Winthor e o WMS CORE LogiTrack",
+    "longDescription": "Lê o Winthor, envia ao WMS CORE LogiTrack e confere o que foi gravado.",
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/128x128@2x.png",
+      "icons/icon.ico"
+    ],
+    "resources": {
+      "recursos/conector.exe": "servico/conector.exe",
+      "recursos/nssm.exe": "servico/nssm.exe",
+      "recursos/sql/": "servico/sql/",
+      "recursos/conector.exemplo.json": "servico/conector.exemplo.json"
+    },
+    "windows": {
+      "webviewInstallMode": {
+        "type": "embedBootstrapper"
+      },
+      "allowDowngrades": true,
+      "nsis": {
+        "installMode": "perMachine",
+        "languages": [
+          "PortugueseBR"
+        ],
+        "customLanguageFiles": {
+          "PortugueseBR": "instalador/PortugueseBR.nsh"
+        },
+        "displayLanguageSelector": false,
+        "installerIcon": "icons/icon.ico",
+        "sidebarImage": "instalador/lateral.bmp",
+        "headerImage": "instalador/cabecalho.bmp",
+        "installerHooks": "instalador/ganchos.nsh",
+        "startMenuFolder": "CORE LogiTrack"
+      }
+    }
+  }
+}
