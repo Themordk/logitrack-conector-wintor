@@ -94,7 +94,8 @@ export function carregarConfig(caminho: string): ConfigConector {
   const caminhoAbs = resolve(caminho);
   let bruto: Json;
   try {
-    bruto = JSON.parse(readFileSync(caminhoAbs, 'utf8')) as Json;
+    // O Bloco de Notas pode gravar uma marca invisível (BOM) no começo do arquivo.
+    bruto = JSON.parse(readFileSync(caminhoAbs, 'utf8').replace(/^\uFEFF/, '')) as Json;
   } catch (e) {
     throw new ErroConfig([`Não foi possível ler ${caminhoAbs}: ${(e as Error).message}`]);
   }

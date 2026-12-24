@@ -63,6 +63,19 @@ test('a data do Winthor não depende do fuso do Windows', () => {
   }
 });
 
+test('configuração de exemplo é válida, e um arquivo salvo pelo Bloco de Notas (com BOM) abre', () => {
+  const pasta = temp('exemplo');
+  try {
+    mkdirSync(join(pasta, 'config'));
+    writeFileSync(join(pasta, 'config', 'conector.json'), '\uFEFF' + readFileSync('exemplos/conector.exemplo.json', 'utf8').replace(/\n/g, '\r\n'));
+    const c = carregarConfig(join(pasta, 'config', 'conector.json'));
+    assert.equal(c.modo, 'simulacao', 'o exemplo começa sem enviar nada');
+    assert.equal(c.movimentos.ativo, false);
+  } finally {
+    rmSync(pasta, { recursive: true, force: true });
+  }
+});
+
 test('fuso: validação e diferença para o UTC', () => {
   assert.ok(fusoValido('America/Manaus'));
   assert.ok(!fusoValido('Brasil/Nenhum'));

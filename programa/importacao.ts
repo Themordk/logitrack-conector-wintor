@@ -84,7 +84,7 @@ export function importarInstalacaoAntiga(op: { origem?: string; destino: string;
   if (pid) return { importado: false, codigo: 'ANTIGO_RODANDO', origem, mensagem: `O conector antigo está aberto (PID ${pid}). Feche-o e instale de novo.` };
 
   // Só o que muda de lugar é reescrito; o resto da configuração vai como está.
-  const bruta = JSON.parse(readFileSync(caminhoAntigo, 'utf8')) as Record<string, any>;
+  const bruta = JSON.parse(readFileSync(caminhoAntigo, 'utf8').replace(/^\uFEFF/, '')) as Record<string, any>;
   if (bruta.fila) delete bruta.fila.arquivo;
   if (bruta.log) delete bruta.log.pasta;
   delete bruta.segredos;

@@ -82,6 +82,23 @@ jobs:
         run: |
           ./saida/conector.exe autoteste
           if ($LASTEXITCODE -ne 0) { throw "autoteste falhou ($LASTEXITCODE)" }
+      - name: Registrar o serviço, conversar com ele e remover
+        shell: pwsh
+        run: |
+          ./.github/scripts/obter-nssm.ps1
+          Copy-Item app/src-tauri/recursos/nssm.exe saida/nssm.exe
+          ./saida/conector.exe instalar-servico
+          if ($LASTEXITCODE -ne 0) { throw "instalar-servico falhou ($LASTEXITCODE)" }
+          sc.exe qc LogiTrackConectorWinthor
+          $ok = $false
+          for ($n = 0; $n -lt 30 -and -not $ok; $n++) { Start-Sleep -Seconds 2; ./saida/conector.exe status; $ok = $LASTEXITCODE -eq 0 }
+          if (-not $ok) {
+            Get-ChildItem "$env:ProgramData\CORE LogiTrack\Conector Winthor\logs" | ForEach-Object { Write-Host "[$($_.Name)]"; Get-Content $_.FullName }
+            Get-WinEvent -LogName System, Application -MaxEvents 30 | Format-List TimeCreated, ProviderName, Message
+            throw 'o serviço não respondeu'
+          }
+          ./saida/conector.exe remover-servico
+          Remove-Item saida/nssm.exe
       - uses: actions/upload-artifact@v5
         with:
           name: conector-exe

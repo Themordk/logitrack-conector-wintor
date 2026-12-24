@@ -18,6 +18,7 @@ function Falhar([string]$texto) {
   Write-Host '--- logs do conector'
   Get-ChildItem (Join-Path $dados 'logs') -ErrorAction SilentlyContinue | ForEach-Object { Write-Host "[$($_.Name)]"; Get-Content $_.FullName -Tail 30 }
   & sc.exe qc $nome; & sc.exe queryex $nome
+  if ((Test-Path $exe) -and -not (Get-Service $nome -ErrorAction SilentlyContinue)) { Write-Host '--- registrando o serviço de novo, para ver o motivo'; & $exe instalar-servico }
   throw $texto
 }
 function Instalar([string]$descricao) {
