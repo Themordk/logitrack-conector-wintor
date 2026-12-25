@@ -104,7 +104,7 @@ test('diagnóstico: views, colunas e permissões conferem com o usuário do cone
   const itens = await executarDiagnostico(cfg, { lerSegredos: () => ({ oracleSenha: SENHA_CONECTOR, apiKey: gw.apiKey }), criarTransporte: () => new HttpTransporte(gw.url, gw.apiKey, 5_000, null) });
   const ruins = itens.filter((i) => ['Oracle', 'Views', 'LogiTrack'].includes(i.grupo) && i.situacao !== 'OK');
   assert.deepEqual(ruins, []);
-  assert.equal(itens.filter((i) => i.grupo === 'Views').length, 11);
+  assert.equal(itens.filter((i) => i.grupo === 'Views').length, 12);
 });
 
 test('assistente: conecta, acha o esquema, confere as views e aponta o campo e a view que faltam', async () => {
@@ -164,7 +164,10 @@ test('pedido: conferido no WMS e marcado no Winthor; a data é a da filial', asy
   await pedido(100, [[1, 10], [2, 5], [1, 2]]);
   await lerPedidos(ctx());
   await enviar();
-  assert.deepEqual(gw.documento('documentos-saida', 'WTH-PED-100')!.itens, [{ codigo_erp_produto: 'WTH-PROD-1', quantidade: 12 }, { codigo_erp_produto: 'WTH-PROD-2', quantidade: 5 }]);
+  assert.deepEqual(gw.documento('documentos-saida', 'WTH-PED-100')!.itens, [
+    { codigo_erp_produto: 'WTH-PROD-1', codigo_erp: '1-1', quantidade: 10 }, { codigo_erp_produto: 'WTH-PROD-2', codigo_erp: '2-2', quantidade: 5 },
+    { codigo_erp_produto: 'WTH-PROD-1', codigo_erp: '1-3', quantidade: 2 },
+  ]);
   const [c] = await linhas(`SELECT LOCALIZACAOPEDIDO, DTWMS FROM ${ESQUEMA}.PCPEDC WHERE NUMPED = 100`);
   assert.equal(c!.LOCALIZACAOPEDIDO, 'WMS');
   assert.ok(c!.DTWMS instanceof Date);
