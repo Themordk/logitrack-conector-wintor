@@ -22,7 +22,7 @@ Abra o aplicativo. No primeiro uso, ele mostra o assistente de configuração. S
 O responsável pelo banco aplica, nesta ordem:
 
 1. `01_precheck_colunas.sql`: só leitura. O passo 1 precisa voltar **zero linhas**.
-2. `02_views_wms_clt.sql`: cria as 13 views `WMS_CLT_*`. Não altera tabelas.
+2. `02_views_wms_clt.sql`: cria as 14 views `WMS_CLT_*`. Não altera tabelas.
 3. `04_usuario_conector.sql`: cria o usuário do conector. **Troque a senha** marcada no script.
 
 Os scripts `03` e `05` são conferências, só de leitura, para validar os dados com o cliente.
@@ -36,6 +36,18 @@ Os scripts `03` e `05` são conferências, só de leitura, para validar os dados
 5. **Conferir e salvar:** o Windows pede permissão de administrador, e o conector começa a rodar.
 
 Para mudar depois, use o botão **Configurações** no painel.
+
+## Nota fiscal de saída
+
+Quando o pedido é faturado, o conector registra no WMS a nota autorizada: número, série, chave, volumes e peso. Ela aparece na linha do tempo do pedido, na tela Documentos.
+
+Nota cancelada no Winthor:
+
+- **Pedido também cancelado:** o WMS recebe o cancelamento da nota, cancela o pedido e desfaz a separação.
+- **Pedido faturado de novo:** o WMS recebe a nota nova e depois o cancelamento da antiga. O pedido continua.
+- **Pedido ainda aberto, sem nota nova:** o conector segura o cancelamento e abre uma pendência para o supervisor segurar a expedição.
+
+Confirme com o consultor do Winthor os campos `SITUACAONFE`, `AMBIENTENFE` e `NUMVOLUME`, usados na view `WMS_CLT_NFSAIDA`.
 
 ## Conciliação diária
 

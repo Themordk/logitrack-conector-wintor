@@ -14,7 +14,8 @@ export type Entidade =
   | 'parceiro'
   | 'produto'
   | 'documento_entrada'
-  | 'documento_saida';
+  | 'documento_saida'
+  | 'nota_saida';
 
 export type Operacao = 'upsert' | 'cancelar';
 
@@ -29,16 +30,26 @@ export interface DefinicaoEntidade {
   aceitaCancelamento: boolean;
   /** Prioridade padrão do upsert (menor = sai antes). */
   prioridadePadrao: number;
+  /** Rota sem lote: uma requisição por registro, montada a partir do conteúdo. */
+  individual?: {
+    enviar(p: Record<string, unknown>): string;
+    cancelar(p: Record<string, unknown>): { caminho: string; corpo: Record<string, unknown> };
+    /** Campos que servem só ao conector. */
+    internos: string[];
+  };
 }
 
 /** Prioridades: quanto menor, mais cedo sai da fila. */
 export const PRIORIDADE = {
   CANCELAMENTO: 10,
   PEDIDO: 20,
+  NOTA_SAIDA: 25,
   NF_ENTRADA: 30,
   DEPENDENCIA: 40,
   CADASTRO: 50,
 } as const;
+
+const notasDoPedido = (p: Record<string, unknown>) => `/movements/documentos-saida/${encodeURIComponent(String(p.pedido_codigo_erp))}/notas-fiscais`;
 
 export const ENTIDADES: Record<Entidade, DefinicaoEntidade> = {
   tipo_entrada: {
@@ -72,6 +83,19 @@ export const ENTIDADES: Record<Entidade, DefinicaoEntidade> = {
   documento_saida: {
     entidade: 'documento_saida', caminho: '/movements/documentos-saida', limiteLote: 10,
     tipo: 'documento', aceitaCancelamento: true, prioridadePadrao: PRIORIDADE.PEDIDO,
+  },
+  // Nota fiscal do pedido faturado: fica dentro do documento de saída.
+  nota_saida: {
+    entidade: 'nota_saida', caminho: '/movements/documentos-saida', limiteLote: 1,
+    tipo: 'documento', aceitaCancelamento: true, prioridadePadrao: PRIORIDADE.NOTA_SAIDA,
+    individual: {
+      enviar: notasDoPedido,
+      cancelar: (p) => ({
+        caminho: `${notasDoPedido(p)}/${encodeURIComponent(String(p.codigo_erp_nf))}`,
+        corpo: { situacao: 'CANCELADA', data_cancelamento: p.data_cancelamento, motivo: p.motivo },
+      }),
+      internos: ['codigo_erp', 'pedido_codigo_erp'],
+    },
   },
 };
 
@@ -144,6 +168,7 @@ export const REFERENCIAS: Record<Entidade, Referencia[]> = {
     { campo: 'tipo_entrada_codigo_erp', entidade: 'tipo_entrada' },
     { campo: 'produto_codigo_erp', entidade: 'produto', noItem: true },
   ],
+  nota_saida: [{ campo: 'pedido_codigo_erp', entidade: 'documento_saida' }],
   documento_saida: [
     { campo: 'parceiro_codigo_erp', entidade: 'parceiro' },
     { campo: 'tipo_saida_codigo_erp', entidade: 'tipo_saida' },

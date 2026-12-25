@@ -25,7 +25,7 @@ const ABERTAS = `
   UNION ALL
   SELECT entidade, chave, COALESCE(erro_codigo, 'VALIDACAO_LOCAL'), COALESCE(erro_mensagem, ''), COALESCE(primeira_falha_em, atualizado_em) FROM mensagem WHERE estado = 'QUARENTENA'`;
 
-const TIPO = `CASE WHEN x.entidade LIKE 'documento_%' THEN 'documento' ELSE 'cadastro' END`;
+const TIPO = `CASE WHEN (x.entidade LIKE 'documento_%' OR x.entidade = 'nota_saida') THEN 'documento' ELSE 'cadastro' END`;
 
 export function agruparPendencias(fila: Fila, porGrupo: number, so?: { entidade: Entidade; chave: string }): { grupos: GrupoPendencias[]; total: number } {
   const linhas = fila.db.prepare(

@@ -342,6 +342,7 @@ export function Assistente({ status, avisar, aoFechar, aoSalvar }: {
                     <Intervalo rotulo="Pedidos novos" unidade="segundos" min={15} max={3600} valor={dados.movimentos.intervaloPedidosSeg} mudar={(v) => mudarMov({ intervaloPedidosSeg: v })} desligado={!dados.movimentos.ativo} />
                     <Intervalo rotulo="Cancelamento e mudança de pedidos" unidade="segundos" min={30} max={3600} valor={dados.movimentos.intervaloSituacaoSeg} mudar={(v) => mudarMov({ intervaloSituacaoSeg: v })} desligado={!dados.movimentos.ativo} />
                     <Intervalo rotulo="Notas de entrada" unidade="segundos" min={30} max={3600} valor={dados.movimentos.intervaloNfSeg} mudar={(v) => mudarMov({ intervaloNfSeg: v })} desligado={!dados.movimentos.ativo} />
+                    <Intervalo rotulo="Notas de saída" unidade="segundos" min={30} max={3600} valor={dados.movimentos.intervaloNotaSaidaSeg} mudar={(v) => mudarMov({ intervaloNotaSaidaSeg: v })} desligado={!dados.movimentos.ativo} />
                   </div>
                 </SectionCard>
                 <SectionCard title="Conciliação diária">

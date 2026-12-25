@@ -179,7 +179,7 @@ export async function executarDiagnostico(cfg: ConfigConector, dep: Dependencias
     if (!m.ativo) {
       add('Movimentos', 'Pedidos, requisições e NF de entrada', 'OK', 'Desligados ("movimentos.ativo": false): só cadastros são enviados.');
     } else {
-      const partes = [m.pedidos ? 'pedidos' : null, m.requisicoes ? 'requisições' : null, m.nfEntrada ? 'NF de entrada' : null].filter(Boolean).join(', ');
+      const partes = [m.pedidos ? 'pedidos' : null, m.requisicoes ? 'requisições' : null, m.nfEntrada ? 'NF de entrada' : null, m.pedidos && m.notaSaida ? 'notas de saída' : null].filter(Boolean).join(', ');
       add('Movimentos', 'Pedidos, requisições e NF de entrada', 'OK', `Ligados desde ${m.dataCorte}: ${partes}.`);
       add('Movimentos', 'Marcação do pedido no Winthor', m.marcarPedidos ? 'OK' : 'AVISO', m.marcarPedidos
         ? (cfg.modo === 'simulacao' ? 'Modo simulação: nenhum pedido é marcado.' : 'Só depois de conferir o pedido no WMS e no Winthor.')

@@ -137,7 +137,7 @@ export function rotasConfiguracao(op: OpcoesConfiguracao): Record<string, Rota> 
             fuso: b.fuso ?? 'America/Sao_Paulo',
             movimentos: {
               ativo: m.ativo === true, dataCorte: m.dataCorte ?? '', intervaloPedidosSeg: m.intervaloPedidosSeg ?? 60,
-              intervaloSituacaoSeg: m.intervaloSituacaoSeg ?? 120, intervaloNfSeg: m.intervaloNfSeg ?? 120,
+              intervaloSituacaoSeg: m.intervaloSituacaoSeg ?? 120, intervaloNfSeg: m.intervaloNfSeg ?? 120, intervaloNotaSaidaSeg: m.intervaloNotaSaidaSeg ?? 120,
             },
             cadastros: { intervaloMin: b.cadastros?.intervaloMin ?? 15 },
             conciliacao: { ativa: b.conciliacao?.ativa !== false, horario: b.conciliacao?.horario ?? '03:00', dias: b.conciliacao?.dias ?? 3, estoque: b.conciliacao?.estoque === true },

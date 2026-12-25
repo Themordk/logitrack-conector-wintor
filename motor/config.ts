@@ -65,6 +65,10 @@ export interface ConfigConector {
     pedidos: boolean;
     requisicoes: boolean;
     nfEntrada: boolean;
+    /** Avisar o WMS da nota fiscal do pedido faturado. */
+    notaSaida: boolean;
+    /** Nota cancelada com o pedido ainda aberto: espera o novo faturamento antes de avisar o WMS. */
+    segurarNotaCancelada: boolean;
     /** Grava LOCALIZACAOPEDIDO = 'WMS' no Winthor depois da conferência com o WMS. */
     marcarPedidos: boolean;
     /** Pedido alterado no Winthor depois de ir ao WMS: cancela lá e envia de novo. Falso = só avisa. */
@@ -72,6 +76,7 @@ export interface ConfigConector {
     intervaloPedidosSeg: number;
     intervaloSituacaoSeg: number;
     intervaloNfSeg: number;
+    intervaloNotaSaidaSeg: number;
     /** Nota nova só é enviada depois de vir igual em duas leituras com este intervalo entre elas. */
     estabilidadeNfSeg: number;
     /** NF de entrada: lê as que entraram nos últimos N dias (cobre lançamento retroativo). */
@@ -211,11 +216,14 @@ export function validarConfig(bruto: Json, pastaBase: string, caminhoArquivo = '
       pedidos: mov.pedidos !== false,
       requisicoes: mov.requisicoes !== false,
       nfEntrada: mov.nfEntrada !== false,
+      notaSaida: mov.notaSaida !== false,
+      segurarNotaCancelada: mov.segurarNotaCancelada !== false,
       marcarPedidos: mov.marcarPedidos !== false,
       reenviarAlterados: mov.reenviarAlterados !== false,
       intervaloPedidosSeg: numero(mov.intervaloPedidosSeg, 'movimentos.intervaloPedidosSeg', 60, 15, 3600),
       intervaloSituacaoSeg: numero(mov.intervaloSituacaoSeg, 'movimentos.intervaloSituacaoSeg', 120, 30, 3600),
       intervaloNfSeg: numero(mov.intervaloNfSeg, 'movimentos.intervaloNfSeg', 120, 30, 3600),
+      intervaloNotaSaidaSeg: numero(mov.intervaloNotaSaidaSeg, 'movimentos.intervaloNotaSaidaSeg', 120, 30, 3600),
       estabilidadeNfSeg: numero(mov.estabilidadeNfSeg, 'movimentos.estabilidadeNfSeg', 120, 0, 3600),
       janelaNfDias: numero(mov.janelaNfDias, 'movimentos.janelaNfDias', 7, 1, 60),
       acompanhamentoNfDias: numero(mov.acompanhamentoNfDias, 'movimentos.acompanhamentoNfDias', 30, 1, 180),

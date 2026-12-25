@@ -33,10 +33,13 @@
     "pedidos": true,
     "requisicoes": true,
     "nfEntrada": true,
+    "notaSaida": true,
+    "segurarNotaCancelada": true,
     "marcarPedidos": true,
     "intervaloPedidosSeg": 60,
     "intervaloSituacaoSeg": 120,
     "intervaloNfSeg": 120,
+    "intervaloNotaSaidaSeg": 120,
     "janelaNfDias": 7,
     "acompanhamentoNfDias": 30,
     "estabilidadeNfSeg": 120

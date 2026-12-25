@@ -40,6 +40,7 @@ import { importarInstalacaoAntiga } from './importacao.js';
 import { iniciarServico, instalarServico, pararServico, protegerPastaDados, removerServico } from './instalacao.js';
 import { lerCadastros, type ContagemEntidade } from '../winthor/leitores/cadastros.js';
 import { acompanharPedidos, lerNfEntrada, lerPedidos, type ContagemMovimentos } from '../winthor/leitores/movimentos.js';
+import { lerNotasSaida } from '../winthor/leitores/nota-saida.js';
 import { ENTIDADES_CADASTRO, exportarCsv } from '../winthor/exportar.js';
 import { FonteOracle } from '../winthor/oracle/fonte.js';
 import { existsSync, readFileSync } from 'node:fs';
@@ -392,6 +393,10 @@ async function cmdCargaMovimentos(op: Opcoes): Promise<number> {
       linhas.push({ leitura: 'situação dos enviados', ...(await acompanharPedidos(ctx)) });
     }
     if (cfg.movimentos.nfEntrada) linhas.push({ leitura: 'NF de entrada', ...(await lerNfEntrada(ctx)) });
+    if (cfg.movimentos.pedidos && cfg.movimentos.notaSaida) {
+      const n = await lerNotasSaida(ctx);
+      console.log(`Notas de saída: ${n.lidas} lidas, ${n.enfileiradas} na fila, ${n.canceladas} canceladas, ${n.seguradas} canceladas com o pedido aberto, ${n.retidas} incompletas.`);
+    }
     console.table(linhas);
 
     if (!op['sem-enviar']) {

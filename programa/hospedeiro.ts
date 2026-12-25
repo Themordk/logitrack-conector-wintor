@@ -215,6 +215,7 @@ export async function hospedar(op: OpcoesHospedeiro): Promise<Hospedeiro> {
         const r = tentarDeNovo(c.fila, { ...f, entidade: entidade as Entidade | undefined, usuario: texto(corpo.usuario) ?? 'não informado' });
         // Lê agora, em vez de esperar o próximo ciclo.
         if (r.entidades.has('documento_saida')) for (const n of ['pedidos', 'situacao-pedidos']) c.rodarRotina(n);
+        if (r.entidades.has('nota_saida')) c.rodarRotina('nota-saida');
         if (r.entidades.has('documento_entrada')) c.rodarRotina('nf-entrada');
         return { ok: true, total: r.total, mensagem: r.total === 0 ? 'Nada para tentar de novo.' : r.total === 1 ? 'Tentando de novo agora.' : `Tentando de novo ${r.total} registros.` };
       }),

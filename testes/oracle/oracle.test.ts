@@ -16,10 +16,11 @@ import { conciliarDocumentos, conciliarEstoque } from '../../winthor/conciliacao
 import { lerCadastros } from '../../winthor/leitores/cadastros.js';
 import { criarPosDocumento } from '../../winthor/leitores/marcacao.js';
 import { acompanharPedidos, lerNfEntrada, lerPedidos } from '../../winthor/leitores/movimentos.js';
+import { lerNotasSaida } from '../../winthor/leitores/nota-saida.js';
 import { FonteOracle } from '../../winthor/oracle/fonte.js';
 import { testarOracle, testarViews } from '../../programa/assistente.js';
 import { VIEWS } from '../../winthor/oracle/views.js';
-import { GatewayFalso } from '../gateway-falso.js';
+import { chaveNfe, GatewayFalso } from '../gateway-falso.js';
 import { aplicarScripts, comandos, CONEXAO, criarWinthorFicticio, ESQUEMA, FILIAL, inserir, script, SENHA_CONECTOR } from './banco.js';
 
 const PRODUTOS = 1200;
@@ -105,7 +106,7 @@ test('diagnóstico: views, colunas e permissões conferem com o usuário do cone
   const itens = await executarDiagnostico(cfg, { lerSegredos: () => ({ oracleSenha: SENHA_CONECTOR, apiKey: gw.apiKey }), criarTransporte: () => new HttpTransporte(gw.url, gw.apiKey, 5_000, null) });
   const ruins = itens.filter((i) => ['Oracle', 'Views', 'LogiTrack'].includes(i.grupo) && i.situacao !== 'OK');
   assert.deepEqual(ruins, []);
-  assert.equal(itens.filter((i) => i.grupo === 'Views').length, 13);
+  assert.equal(itens.filter((i) => i.grupo === 'Views').length, 14);
 });
 
 test('assistente: conecta, acha o esquema, confere as views e aponta o campo e a view que faltam', async () => {
@@ -139,7 +140,7 @@ test('assistente: conecta, acha o esquema, confere as views e aponta o campo e a
     assert.deepEqual(v('ROTAS').campos.map((x) => [x.nome, x.problema]), [['ATIVO', 'falta']]);
     assert.deepEqual(v('NFENT').campos.map((x) => [x.nome, x.problema]), [['DATA_ENTRADA', 'tipo']]);
     assert.equal(v('GRUPOS').situacao, 'falta');
-    assert.equal(c.views.filter((x) => x.situacao === 'ok').length, 10);
+    assert.equal(c.views.filter((x) => x.situacao === 'ok').length, 11);
   } finally {
     await dba.execute(`CREATE OR REPLACE VIEW ${ESQUEMA}.WMS_CLT_ROTAS AS ${rotas}`);
     await dba.execute(`CREATE OR REPLACE VIEW ${ESQUEMA}.WMS_CLT_NFENT AS ${notas}`);
@@ -274,6 +275,34 @@ test('conciliação: acha o que falta, o que sobra e o que difere, e compara o e
   gw.estoque = new Map([['WTH-PROD-1', 100], ['WTH-PROD-2', 5]]);
   assert.deepEqual(await conciliarEstoque(conc), { conferidos: 2, aCaminho: 0, diferencas: 1 });
   assert.deepEqual({ ...fila.db.prepare(`SELECT no_erp, no_wms FROM conciliacao_item WHERE chave = 'WTH-PROD-2'`).get() }, { no_erp: 5.5, no_wms: 5 });
+});
+
+test('nota de saída: vai ao WMS quando o pedido é faturado; cancelada com o pedido aberto, segura', async () => {
+  await pedido(600, [[1, 10]]);
+  await lerPedidos(ctx());
+  await enviar();
+  await dba.execute(`UPDATE ${ESQUEMA}.PCPEDC SET POSICAO = 'F' WHERE NUMPED = 600`);
+  const nf = (n: number, extra: Record<string, unknown>) => inserir(dba, 'PCNFSAID', [{
+    NUMTRANSVENDA: n, CODFILIAL: FILIAL, NUMPED: 600, NUMNOTA: n, SERIE: '1', ESPECIE: 'NF', CHAVENFE: chaveNfe(n), PROTOCOLONFE: 123260000000001, AMBIENTENFE: 'P', DTSAIDA: hoje(), VLTOTAL: 15, VLFRETE: 0, NUMVOLUME: 2, TOTPESO: 12, ...extra,
+  }]);
+  await nf(6001, { SITUACAONFE: 100 });
+  await nf(6002, { SITUACAONFE: 0 });
+  await dba.commit();
+  assert.equal((await lerNotasSaida(ctx())).enfileiradas, 1);
+  await enviar();
+  assert.deepEqual([gw.notas.size, gw.notas.get('WTH-NFS-6001')!.corpo.qtd_volumes, gw.notas.get('WTH-NFS-6001')!.pedido], [1, 2, 'WTH-PED-600']);
+  assert.equal((await lerNotasSaida(ctx())).enfileiradas, 0, 'lida de novo, igual: não repete');
+
+  await dba.execute(`UPDATE ${ESQUEMA}.PCNFSAID SET DTCANCEL = TRUNC(SYSDATE), SITUACAONFE = 101 WHERE NUMTRANSVENDA = 6001`);
+  await dba.commit();
+  assert.equal((await lerNotasSaida(ctx())).seguradas, 1);
+  await dba.execute(`UPDATE ${ESQUEMA}.PCNFSAID SET SITUACAONFE = 100 WHERE NUMTRANSVENDA = 6002`);
+  await dba.commit();
+  await lerNotasSaida(ctx());
+  await enviar();
+  assert.equal((await lerNotasSaida(ctx())).canceladas, 1);
+  await enviar();
+  assert.deepEqual([gw.notas.get('WTH-NFS-6001')!.situacao, gw.notas.get('WTH-NFS-6002')!.situacao, gw.documento('documentos-saida', 'WTH-PED-600')!.status], ['CANCELADA', 'AUTORIZADA', 0]);
 });
 
 test('permissões mínimas: o usuário do conector não altera nada além da marcação', async () => {

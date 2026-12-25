@@ -9,7 +9,7 @@ export interface DadosConfiguracao {
   wms: { ambiente: 'homologacao' | 'producao'; urlBase: string; chave: string; proxy: string };
   modo: 'normal' | 'simulacao';
   fuso: string;
-  movimentos: { ativo: boolean; dataCorte: string; intervaloPedidosSeg: number; intervaloSituacaoSeg: number; intervaloNfSeg: number };
+  movimentos: { ativo: boolean; dataCorte: string; intervaloPedidosSeg: number; intervaloSituacaoSeg: number; intervaloNfSeg: number; intervaloNotaSaidaSeg: number };
   cadastros: { intervaloMin: number };
   conciliacao: { ativa: boolean; horario: string; dias: number; estoque: boolean };
 }

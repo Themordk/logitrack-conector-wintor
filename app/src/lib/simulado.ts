@@ -11,19 +11,20 @@ const rotina = (nome: string, titulo: string, intervaloMs: number, haMs: number,
 });
 
 const base: StatusGeral = {
-  indicador: { nivel: 'atencao', titulo: 'Com pendências', detalhe: '28 registros precisam de atenção.' },
+  indicador: { nivel: 'atencao', titulo: 'Com pendências', detalhe: '29 registros precisam de atenção.' },
   servico: 'rodando', erro: null, versaoApp: '0.7.0', computador: 'SRV-INTEGRACAO',
   conector: {
     versao: '0.7.0', fase: 'rodando', mensagem: '', computador: 'SRV-INTEGRACAO', ambiente: 'homologacao', modo: 'normal', configuracao: '', filial: '1', movimentosAtivos: true,
     oracle: { conectado: true, versao: '19.18.0.0.0', erro: null, desde: agora - 300 * min },
     wms: { conectado: true, chaveRecusada: false, pausadoPorFalha: false },
-    fila: { aguardando: 4, emQuarentena: 26, pendencias: 2, conferenciasPendentes: 1, notasEmObservacao: 2, maisAntigaMs: 40_000 },
+    fila: { aguardando: 4, emQuarentena: 26, pendencias: 3, conferenciasPendentes: 1, notasEmObservacao: 2, maisAntigaMs: 40_000 },
     hoje: { enviados: 1284, conferidos: 212, documentos: 213, documentosConferidos: 212, ultimoEnvioEm: agora - 20_000 },
     rotinas: [
       rotina('cadastros', 'Cadastros', 15 * min, 6 * min, 21_000),
       rotina('pedidos', 'Pedidos e requisições', min, 25_000, 640),
       rotina('situacao-pedidos', 'Cancelamento e mudança de pedidos', 2 * min, 70_000, 900),
       rotina('nf-entrada', 'Notas de entrada', 2 * min, 95_000, 1800),
+      rotina('nota-saida', 'Notas de saída', 2 * min, 50_000, 700),
       rotina('conciliacao', 'Conciliação com o WMS', 1440 * min, agora - as3, 212_000, { horario: '03:00' }),
     ],
     diferencas: 19,
@@ -56,6 +57,8 @@ const pend = (codigo: string, tipo: GrupoPendencias['tipo'], titulo: string, que
 let grupos: GrupoPendencias[] = [
   pend('PEDIDO_FATURADO_FORA_DO_WMS', 'documento', 'Faturado sem a versão nova no WMS', 'supervisor', 'Confira a separação e a expedição deste pedido e marque como resolvido.', 'resolver', [
     ['WTH-PED-48133', '48133', 'O pedido foi alterado e faturado no Winthor antes de a versão nova chegar ao WMS, que está com ele cancelado. Confira a separação e a expedição deste pedido.', 171]]),
+  pend('NOTA_CANCELADA_PEDIDO_ABERTO', 'documento', 'Nota cancelada e pedido ainda aberto', 'supervisor', 'Segure a expedição deste pedido. Se ele for faturado de novo ou cancelado no Winthor, o conector avisa o WMS sozinho.', null, [
+    ['WTH-NFS-660412', '71188-1', 'A nota 71188-1 foi cancelada no Winthor e o pedido 48102 continua aberto, sem nota nova. O WMS ainda mostra a nota antiga.', 24]]),
   pend('PRODUTO_INATIVO', 'documento', 'Produto inativo no WMS', 'cadastro_cliente', 'Reative o produto ou retire do documento, e tente de novo.', 'tentar', [
     ['WTH-PED-48199', '48199', 'Documento recusado: 1 de 12 itens com erro. Nada foi gravado. Produto 880 está inativo. Reative-o ou retire-o do documento.', 90],
     ['WTH-PED-48204', '48204', 'Documento recusado: 2 de 7 itens com erro. Nada foi gravado. Produto 880 está inativo. Reative-o ou retire-o do documento. Produto 1207 está inativo. Reative-o ou retire-o do documento.', 61],
@@ -97,7 +100,8 @@ function detalhe(chave: string): DetalheDocumento {
     eventos: chave === 'WTH-PED-48210' ? [
       { em: t, titulo: 'Pendência aberta', tom: 'danger' },
       { em: t - min, titulo: 'O WMS não deixou cancelar', detalhe: 'A conferência da onda #7 já começou. Estorne a conferência no WMS antes de cancelar o pedido #48210.', tom: 'warning' },
-      { em: t - 2 * min, titulo: 'Cancelamento pedido ao WMS', detalhe: 'Pedido alterado no Winthor. A versão nova será enviada em seguida.', tom: 'neutral' }, ...inicio] : inicio,
+      { em: t - 2 * min, titulo: 'Cancelamento pedido ao WMS', detalhe: 'Pedido alterado no Winthor. A versão nova será enviada em seguida.', tom: 'neutral' }, ...inicio] : chave === 'WTH-PED-48198' ? [
+      { em: t, titulo: 'Nota 71204-1 registrada no WMS', tom: 'success' }, { em: t - min, titulo: 'Faturado no Winthor', tom: 'neutral' }, ...inicio] : inicio,
     itensDetalhe: Array.from({ length: d.itens ?? 1 }, (_, k) => ({ produto: `WTH-PROD-${k === 0 ? 31 : k === 1 ? 31 : 40 + k * 113}`, linha: String(k + 1), quantidade: k === 0 ? 10 : k === 1 ? 2 : 1 + ((k * 5) % 24) })),
   };
 }
@@ -125,7 +129,7 @@ const configuracao = (): RespostaConfiguracao => ({
   ok: true, existe: false, temSenha: false, temChave: false, urlProducao: 'https://wms.exemplo/integration-gateway', instantClient: [],
   dados: {
     oracle: oracleVazio, wms: { ambiente: 'producao', urlBase: 'https://wms.exemplo/integration-gateway', chave: '', proxy: '' }, modo: 'simulacao', fuso: 'America/Fortaleza',
-    movimentos: { ativo: false, dataCorte: '', intervaloPedidosSeg: 60, intervaloSituacaoSeg: 120, intervaloNfSeg: 120 }, cadastros: { intervaloMin: 15 }, conciliacao: { ativa: true, horario: '03:00', dias: 3, estoque: false },
+    movimentos: { ativo: false, dataCorte: '', intervaloPedidosSeg: 60, intervaloSituacaoSeg: 120, intervaloNfSeg: 120, intervaloNotaSaidaSeg: 120 }, cadastros: { intervaloMin: 15 }, conciliacao: { ativa: true, horario: '03:00', dias: 3, estoque: false },
   },
 });
 
@@ -149,7 +153,7 @@ function testar(rotina: string, corpo: { oracle?: DadosConfiguracao['oracle']; w
         { nome: 'QTD_ITENS', para: 'Quantidade de itens, usada para conferir se todos vieram', problema: 'falta' },
         { nome: 'DATA_ENTRADA', para: 'Data de entrada', problema: 'tipo', esperado: 'data', encontrado: 'VARCHAR2' }] }),
       view('NFENT_ITEM', 'Itens das notas de entrada', 6), view('PEDIDOS', 'Pedidos de venda e requisições', 16), view('PEDIDOS_ITEM', 'Itens dos pedidos', 6),
-      view('PEDIDOS_TODOS', 'Pedidos já importados ou faturados, para reenvio e conciliação', 13), view('ESTOQUE', 'Saldo de estoque, para a conciliação', 4),
+      view('PEDIDOS_TODOS', 'Pedidos já importados ou faturados, para reenvio e conciliação', 13), view('ESTOQUE', 'Saldo de estoque, para a conciliação', 4), view('NFSAIDA', 'Notas fiscais de saída dos pedidos', 12),
       view('PEDIDOS_SITUACAO', 'Cancelamento e mudança dos pedidos', 10, { situacao: 'falta', mensagem: 'View não encontrada em WINTHOR, ou o usuário do conector não tem permissão de leitura nela.' }),
     ],
   };

@@ -320,7 +320,7 @@ test('serviço: sobe sem configuração, começa sozinho quando ela aparece, e a
 
     r = await pedir(h.porta, 'GET', '/v1/status', { token });
     assert.equal(r.corpo.oracle.conectado, true);
-    assert.deepEqual(r.corpo.rotinas.map((x: any) => x.nome), ['cadastros', 'pedidos', 'situacao-pedidos', 'nf-entrada', 'conciliacao']);
+    assert.deepEqual(r.corpo.rotinas.map((x: any) => x.nome), ['cadastros', 'pedidos', 'situacao-pedidos', 'nf-entrada', 'nota-saida', 'conciliacao']);
     assert.equal(r.corpo.rotinas.at(-1).horario, '03:00');
     assert.ok(r.corpo.ultimaCopiaEm, 'a primeira cópia da fila é feita na partida');
     assert.ok(!JSON.stringify(r.corpo).includes(gw.apiKey));

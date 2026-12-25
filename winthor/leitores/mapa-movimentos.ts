@@ -114,7 +114,7 @@ export function mudancasNoCabecalho(aceito: Record<string, unknown>, atual: Reco
   return campos.filter(([c]) => (aceito[c] ?? null) !== (atual[c] ?? null)).map(([c, nome]) => `${nome}: WMS ${String(aceito[c] ?? 'nenhum')}, Winthor ${String(atual[c] ?? 'nenhum')}`);
 }
 
-function dataIso(v: unknown): string | undefined {
+export function dataIso(v: unknown): string | undefined {
   if (v instanceof Date && !Number.isNaN(v.getTime())) return v.toISOString();
   const t = txt(v);
   if (!t) return undefined;

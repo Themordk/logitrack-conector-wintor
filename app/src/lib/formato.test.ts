@@ -38,6 +38,8 @@ it('rotina diária e quantidades', () => {
   expect(quando({ horario: '03:00', intervaloMs: 86_400_000 })).toBe('todo dia às 03:00');
   expect(quando({ horario: null, intervaloMs: 900_000 })).toBe('a cada 15 min');
   expect(duracao(212_000)).toBe('4 min');
+  expect(nomeRegistro('WTH-NFS-77', '900-1')).toBe('Nota de saída 900-1');
+  expect(nomeRegistro('WTH-NFE-77')).toBe('Nota da transação 77');
   expect(quantidade(38.42 - 35.9)).toBe('2,52');
   expect(quantidade(-0.0000001)).toBe('0');
   expect(situacaoRotina({ ...rotina, horario: '03:00', ultimaOkEm: null }, true).rotulo).toBe('Programada');

@@ -34,6 +34,12 @@ const LISTA: Record<string, Orientacao> = {
   DOCUMENTO_ACEITO_PARCIAL: { titulo: 'O WMS gravou só parte dos itens', quem: 'supervisor', fazer: 'Complete o documento no WMS e marque como resolvido.', acao: 'resolver' },
   PEDIDO_FATURADO_FORA_DO_WMS: { titulo: 'Faturado sem a versão nova no WMS', quem: 'supervisor', fazer: 'Confira a separação e a expedição deste pedido e marque como resolvido.', acao: 'resolver' },
   POS_PROCESSAMENTO_ATRASADO: { titulo: 'Conferência atrasada', quem: 'ti_cliente', fazer: 'Confira se o banco do Winthor e a internet estão respondendo. O conector continua tentando.', acao: 'tentar' },
+  // Nota fiscal de saída
+  NOTA_CANCELADA_PEDIDO_ABERTO: { titulo: 'Nota cancelada e pedido ainda aberto', quem: 'supervisor', fazer: 'Segure a expedição deste pedido. Se ele for faturado de novo ou cancelado no Winthor, o conector avisa o WMS sozinho.', acao: null },
+  PEDIDO_NAO_CANCELADO_COM_A_NOTA: { titulo: 'Nota cancelada e pedido ainda ativo no WMS', quem: 'supervisor', fazer: 'Decida no WMS o que fazer com a separação ou a carga, cancele o pedido lá e marque como resolvido.', acao: 'resolver' },
+  NOTA_INCOMPLETA: { titulo: 'Nota de saída incompleta', quem: 'cadastro_cliente', fazer: `Confira a nota no Winthor. ${SOZINHO}`, acao: 'tentar' },
+  NOTA_RECUSADA: { titulo: 'O WMS recusou a nota de saída', quem: 'cadastro_cliente', fazer: 'Corrija o que o motivo aponta e tente de novo.', acao: 'tentar' },
+  PEDIDO_DA_NOTA_AUSENTE: { titulo: 'O pedido da nota não está no WMS', quem: 'supervisor', fazer: 'Confira no WMS se o pedido foi excluído. Se ele voltar, tente de novo.', acao: 'tentar' },
   // Recusados pelo WMS
   DEPENDENCIA_AUSENTE: { titulo: 'Esperando um cadastro', quem: 'cadastro_cliente', fazer: `Corrija no Winthor o cadastro que o motivo aponta. ${SOZINHO}`, acao: 'tentar' },
   REFERENCIA_NAO_ENCONTRADA: { titulo: 'Cadastro não encontrado no WMS', quem: 'cadastro_cliente', fazer: 'Confira se o cliente, o produto, o tipo ou a rota já está no WMS e tente de novo.', acao: 'tentar' },
@@ -66,7 +72,7 @@ export function orientar(codigo: string): Orientacao {
 }
 
 const NOMES: Record<string, string> = {
-  PED: 'pedido', REQ: 'requisição', NFE: 'nota da transação', PROD: 'produto', CLI: 'cliente', FORN: 'fornecedor', ROTA: 'rota', GRP: 'grupo', TS: 'tipo de saída', TE: 'tipo de entrada',
+  PED: 'pedido', REQ: 'requisição', NFE: 'nota da transação', NFS: 'nota de saída da transação', PROD: 'produto', CLI: 'cliente', FORN: 'fornecedor', ROTA: 'rota', GRP: 'grupo', TS: 'tipo de saída', TE: 'tipo de entrada',
 };
 
 /** Tira do texto os códigos internos: quem lê a tela conhece "produto 880", e não "WTH-PROD-880". */

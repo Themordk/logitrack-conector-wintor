@@ -105,6 +105,8 @@ export interface EntradaCancelamento {
   motivo?: string;
   prioridade?: number;
   origem?: string;
+  /** O que a rota de cancelamento precisa além do código (ex.: o pedido da nota). */
+  dados?: Record<string, unknown>;
 }
 
 export type ResultadoEnfileirar = 'novo' | 'atualizado' | 'sem_mudanca' | 'descartado';
@@ -268,6 +270,7 @@ CREATE TABLE IF NOT EXISTS documento (
   PRIMARY KEY (entidade, chave)
 );
 CREATE INDEX IF NOT EXISTS ix_documento_numero ON documento (numero);
+CREATE INDEX IF NOT EXISTS ix_documento_vinculo ON documento (entidade, parceiro);
 
 -- v5: comparação diária entre o ERP e o WMS.
 CREATE TABLE IF NOT EXISTS conciliacao (
@@ -673,7 +676,7 @@ export class Fila {
         return Number(descartadas.changes) > 0 || !reg ? 'descartado' : 'sem_mudanca';
       }
 
-      const payload = { motivo: e.motivo ?? 'Cancelado no Winthor', solicitado_por: 'conector-winthor' };
+      const payload = { motivo: e.motivo ?? 'Cancelado no Winthor', solicitado_por: 'conector-winthor', ...(e.dados ?? {}) };
       this.sql(
           `INSERT INTO mensagem (entidade, chave, codigo_erp, operacao, payload, hash, prioridade, estado,
                                  origem, criado_em, atualizado_em)
@@ -1142,6 +1145,23 @@ export class Fila {
   encerrarAcompanhamento(entidade: Entidade, chave: string, motivo: string): void {
     this.sql(`UPDATE acompanhamento SET encerrado_em = ?, motivo_fim = ? WHERE entidade = ? AND chave = ? AND encerrado_em IS NULL`)
       .run(this.relogio(), motivo, entidade, chave);
+  }
+
+  /** Pedido faturado que voltou a ficar aberto (a nota foi cancelada). */
+  reabrirAcompanhamento(entidade: Entidade, chave: string): void {
+    this.sql(`UPDATE acompanhamento SET encerrado_em = NULL, motivo_fim = NULL, ausente_ciclos = 0, desde = ? WHERE entidade = ? AND chave = ? AND encerrado_em IS NOT NULL`)
+      .run(this.relogio(), entidade, chave);
+  }
+
+  /** O WMS cancelou o documento por conta própria (nota cancelada). Se o pedido voltar a valer, é reenviado. */
+  canceladoPeloWms(entidade: Entidade, chave: string): void {
+    this.sql(`UPDATE registro SET cancelado_em = ? WHERE entidade = ? AND chave = ? AND cancelado_em IS NULL`).run(this.relogio(), entidade, chave);
+    this.reabrirAcompanhamento(entidade, chave);
+  }
+
+  /** Notas de um pedido (o pedido fica em `parceiro`). */
+  notasDoPedido(pedido: string): { chave: string; numero: string | null }[] {
+    return this.sql(`SELECT chave, numero FROM documento WHERE entidade = 'nota_saida' AND parceiro = ?`).all(pedido) as { chave: string; numero: string | null }[];
   }
 
   /** Encerra acompanhamentos antigos (ex.: NF 30 dias depois). */

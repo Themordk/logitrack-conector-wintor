@@ -1,4 +1,5 @@
 /** Winthor falso: as views WMS_CLT_* e a marcação do pedido, em memória. */
+import { chaveNfe } from './gateway-falso.js';
 import { VIEWS } from '../winthor/oracle/views.js';
 import type { EstadoPedidoWinthor, FonteDados, Linha, ResultadoMarcacao } from '../winthor/oracle/fonte.js';
 
@@ -32,6 +33,7 @@ export class WinthorFalso implements FonteDados {
   pedidos = new Map<string, PedidoW>();
   nfs = new Map<number, NfW>();
   ocupado = false;
+  notasSaida = new Map<number, { numped: number; numero: number; situacao: string; saida?: Date; cancelada?: Date | null; volumes?: number | null; chave?: string | null }>();
   /** codprod -> saldo. */
   estoque = new Map<number, number>();
   marcacoes: { numped: number; resultado: string }[] = [];
@@ -95,6 +97,18 @@ export class WinthorFalso implements FonteDados {
         LOCALIZACAOPEDIDO: p.localizacao, DTCANCEL: p.dtcancel, CANCELADO: p.dtcancel || p.posicao === 'C' ? 1 : 0,
         QTD_ITENS: p.itens.length, ASSINATURA_ITENS: p.itens.map((i) => `${i.codprod}|${i.qt}`).sort().join(','),
       })) as unknown as T[];
+    }
+    if (view === 'WMS_CLT_NFSAIDA') {
+      const ns = this.numeros(b);
+      const limite = (dias: number) => Date.now() - (dias + 1) * 86_400_000;
+      return [...this.notasSaida].map(([n, x]) => ({ n, ...x, saida: (x.saida ??= new Date(new Date().setHours(0, 0, 0, 0))) }))
+        .filter((x) => (ns.length ? ns.includes(x.numped) && (!/= 'AUTORIZADA'/.test(sql) || x.situacao === 'AUTORIZADA')
+          : x.situacao !== 'AGUARDANDO' && x.saida.getTime() >= limite(Number(b.antigas)) && (x.saida.getTime() >= limite(Number(b.novas)) || x.situacao === 'CANCELADA')))
+        .map((x) => ({
+          CODIGO_ERP: `WTH-NFS-${x.n}`, NUMTRANSVENDA: x.n, PEDIDO_CODIGO_ERP: `WTH-PED-${x.numped}`, NUMERO_PEDIDO: x.numped, NUMERO_NOTA: x.numero, SERIE: 'A1', SITUACAO: x.situacao,
+          CHAVE_NFE: x.chave === undefined ? chaveNfe(x.numero) : x.chave, DATA_SAIDA: x.saida, DATA_CANCELAMENTO: x.cancelada ?? null, PROTOCOLO: '123260000000001', AMBIENTE: '1',
+          VALOR_TOTAL: 150.5, VALOR_FRETE: 0, QTD_VOLUMES: x.volumes ?? null, PESO_BRUTO: 12.3456,
+        })) as unknown as T[];
     }
     if (view === 'WMS_CLT_ESTOQUE') return [...this.estoque].filter(([c, q]) => q !== 0 && (!('n0' in b) || this.numeros(b).includes(c))).map(([c, q]) => ({ PRODUTO_CODIGO_ERP: `WTH-PROD-${c}`, DESCRICAO: `PRODUTO ${c}`, QUANTIDADE: q })) as unknown as T[];
     const cabNf = (n: NfW): Linha => ({

@@ -271,10 +271,14 @@ export class Despachante {
 
   private async enviarLote(entidade: Entidade, operacao: Operacao, lote: Mensagem[]): Promise<void> {
     if (operacao === 'cancelar') {
-      for (const m of lote) await this.enviarCancelamento(m);
+      for (const m of lote) await (ENTIDADES[entidade].individual ? this.enviarIndividual(m) : this.enviarCancelamento(m));
       return;
     }
     const def = ENTIDADES[entidade];
+    if (def.individual) {
+      for (const m of lote) await this.enviarIndividual(m);
+      return;
+    }
     const itens: Record<string, unknown>[] = [];
     const legiveis: Mensagem[] = [];
     for (const m of lote) {
@@ -524,6 +528,84 @@ export class Despachante {
     const abriu = this.disjuntor.registrarFalhaTransitoria(this.relogio());
     this.log.warn('envio.falha_temporaria', { entidade, itens: lote.length, codigo: f.codigo, mensagem: f.mensagem, http: f.http, request_id: f.requestId });
     if (abriu) this.log.error('disjuntor.aberto', { falhas_seguidas: this.disjuntor.falhasSeguidas, mensagem: descreverErro('GATEWAY_INDISPONIVEL').mensagem });
+  }
+
+  /** Registro com rota própria (nota fiscal do pedido): POST para gravar, PATCH para cancelar. */
+  private async enviarIndividual(m: Mensagem): Promise<void> {
+    const rota = ENTIDADES[m.entidade].individual!;
+    let conteudo: Record<string, unknown>;
+    try {
+      conteudo = JSON.parse(m.payload ?? 'null') as Record<string, unknown>;
+    } catch {
+      this.fila.descartar(m.id, 'CONTEUDO_ILEGIVEL', descreverErro('CONTEUDO_ILEGIVEL').mensagem);
+      this.log.error('envio.conteudo_ilegivel', { entidade: m.entidade, chave: m.chave });
+      return;
+    }
+    const cancelar = m.operacao === 'cancelar';
+    const req = cancelar
+      ? { metodo: 'PATCH' as const, ...rota.cancelar(conteudo) }
+      : { metodo: 'POST' as const, caminho: rota.enviar(conteudo), corpo: Object.fromEntries(Object.entries(conteudo).filter(([k]) => !rota.internos.includes(k))) };
+    const requestId = randomUUID();
+    this.contadores.requisicoes++;
+    let resp: RespostaHttp;
+    try {
+      resp = await this.transporte.enviar({ ...req, cabecalhos: { 'x-request-id': requestId }, timeoutMs: this.timeoutMs });
+    } catch (e) {
+      const tempo = e instanceof ErroTransporte && e.tipo === 'tempo_esgotado';
+      this.falhaTransitoria([m], { codigo: tempo ? 'TEMPO_ESGOTADO' : 'REDE_INDISPONIVEL', mensagem: (e as Error).message, requestId }, m.entidade);
+      return;
+    }
+    const codigo = String(resp.corpo?.error?.code ?? '');
+    const d = resp.corpo?.data ?? {};
+    const enviado = (statusResposta: string, aviso: string | null = null) => {
+      this.disjuntor.registrarSucesso();
+      this.fila.marcarEnviado(m.id, { idLogitrack: typeof d.id === 'string' ? d.id : null, statusResposta, aviso, requestId, requestIdGateway: (resp.corpo?.metadata?.request_id as string | undefined) ?? null });
+      this.contadores.itensEnviados++;
+      this.dependenciasSujas = true;
+      this.log.info('envio.individual', { entidade: m.entidade, chave: m.chave, operacao: m.operacao, http: resp.status, status: statusResposta, request_id: requestId });
+    };
+
+    if (resp.status >= 200 && resp.status < 300 && resp.corpo?.success === true) {
+      const avisos = Array.isArray(d.avisos) ? d.avisos.map((a: any) => String(a?.mensagem ?? '')).filter(Boolean).join(' ') : '';
+      this.fila.emTransacao(() => {
+        enviado(String(d.status ?? 'ok'), avisos || null);
+        this.aposCancelarNota(m, conteudo, d.cancelamento_pedido);
+      });
+      return;
+    }
+    if (resp.status === 409 && codigo === 'RETRY_LATER') {
+      this.disjuntor.registrarSucesso();
+      this.contadores.itensRetentativa++;
+      this.fila.marcarRetentativa(m.id, { codigo: 'DOCUMENTO_EM_USO', mensagem: String(resp.corpo?.error?.message ?? ''), http: 409, retryAfterMs: lerRetryAfter(resp.cabecalhos['retry-after'], this.relogio()) ?? 3_000, requestId });
+      return;
+    }
+    if (cancelar && resp.status === 404 && ['NF_NAO_ENCONTRADA', 'DOCUMENTO_NAO_ENCONTRADO'].includes(codigo)) return enviado('not_found', 'O WMS não tem esta nota; nada a cancelar.');
+    if ([400, 404, 409, 422].includes(resp.status) && codigo) {
+      this.disjuntor.registrarSucesso();
+      const detalhes = Array.isArray(resp.corpo?.error?.details) ? resp.corpo.error.details.slice(0, 10).map((x: any) => String(x?.mensagem ?? '')).filter(Boolean).join(' ') : '';
+      const mensagem = [String(resp.corpo?.error?.message ?? ''), detalhes].filter(Boolean).join(' ');
+      this.fila.marcarQuarentena(m.id, { codigo: codigo === 'DOCUMENTO_NAO_ENCONTRADO' ? 'PEDIDO_DA_NOTA_AUSENTE' : 'NOTA_RECUSADA', mensagem, http: resp.status, requestId });
+      this.contadores.itensQuarentena++;
+      this.log.warn('envio.item_quarentena', { entidade: m.entidade, chave: m.chave, codigo, mensagem });
+      return;
+    }
+    if (this.tratarFalhaGeral(resp, [m], m.entidade, requestId)) return;
+    this.falhaTransitoria([m], { codigo: 'RESPOSTA_INVALIDA', mensagem: `HTTP ${resp.status}: ${resp.texto.slice(0, 300)}`, http: resp.status, requestId }, m.entidade);
+  }
+
+  /** O WMS pode cancelar o pedido junto com a nota, ou pedir que uma pessoa decida. */
+  private aposCancelarNota(m: Mensagem, conteudo: Record<string, unknown>, r: any): void {
+    if (m.operacao !== 'cancelar' || !r || typeof r !== 'object') return;
+    const pedido = String(conteudo.pedido_codigo_erp ?? '');
+    if (r.sucesso === true) {
+      this.fila.canceladoPeloWms('documento_saida', pedido);
+      this.log.info('envio.pedido_cancelado_pela_nota', { nota: m.chave, pedido });
+    } else if (r.codigo !== 'POSSUI_NF_AUTORIZADA') {
+      this.fila.registrarPendencia({
+        entidade: m.entidade, chave: m.chave, codigo: 'PEDIDO_NAO_CANCELADO_COM_A_NOTA',
+        mensagem: `A nota ${String(conteudo.numero ?? '')} foi cancelada, e o WMS não cancelou o ${pedido} sozinho. ${String(r.mensagem ?? '')}`.trim(),
+      });
+    }
   }
 
   private async enviarCancelamento(m: Mensagem): Promise<void> {

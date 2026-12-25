@@ -4,7 +4,7 @@ import { faltaParaSalvar, normalizarHora, type DadosConfiguracao } from './confi
 const dados = (): DadosConfiguracao => ({
   oracle: { servidor: 's', porta: 1521, servico: 'x', usuario: 'u', senha: '', connectString: '', schema: 'WINTHOR', filial: '1', modoThick: false, libDir: '' },
   wms: { ambiente: 'producao', urlBase: 'https://x', chave: '', proxy: '' }, modo: 'simulacao', fuso: 'America/Sao_Paulo',
-  movimentos: { ativo: false, dataCorte: '', intervaloPedidosSeg: 60, intervaloSituacaoSeg: 120, intervaloNfSeg: 120 }, cadastros: { intervaloMin: 15 }, conciliacao: { ativa: true, horario: '03:00', dias: 3, estoque: false },
+  movimentos: { ativo: false, dataCorte: '', intervaloPedidosSeg: 60, intervaloSituacaoSeg: 120, intervaloNfSeg: 120, intervaloNotaSaidaSeg: 120 }, cadastros: { intervaloMin: 15 }, conciliacao: { ativa: true, horario: '03:00', dias: 3, estoque: false },
 });
 
 test('simulação salva sem o WMS; enviar de verdade exige o teste dele', () => {

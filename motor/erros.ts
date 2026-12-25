@@ -46,6 +46,8 @@ const lista: DefinicaoErro[] = [
   { codigo: 'DOCUMENTO_CANCELADO_NO_WMS', mensagem: 'O WMS respondeu que o documento já existe, mas lá ele está cancelado; nada novo foi gravado.', responsavel: 'supervisor', transitorio: false },
   { codigo: 'DOCUMENTO_DUPLICADO', mensagem: 'Já existe no WMS outro documento ativo com o mesmo código ou o mesmo número de pedido para o cliente.', responsavel: 'suporte_logitrack', transitorio: false },
   { codigo: 'DOCUMENTO_EXCLUIDO', mensagem: 'O documento foi excluído no WMS e não pode ser reenviado.', responsavel: 'supervisor', transitorio: false },
+  { codigo: 'NOTA_RECUSADA', mensagem: 'O WMS recusou a nota fiscal de saída.', responsavel: 'cadastro_cliente', transitorio: false },
+  { codigo: 'PEDIDO_DA_NOTA_AUSENTE', mensagem: 'O pedido desta nota não está no WMS.', responsavel: 'supervisor', transitorio: false },
   { codigo: 'DOCUMENTO_GRANDE_DEMAIS', mensagem: 'O LogiTrack recusou o documento por ser grande demais, duas vezes. O documento inteiro não foi gravado.', responsavel: 'suporte_logitrack', transitorio: false },
   { codigo: 'CONTEUDO_ILEGIVEL', mensagem: 'O conteúdo guardado na fila deste computador não pôde ser lido. O registro volta sozinho na próxima leitura do Winthor.', responsavel: 'suporte_logitrack', transitorio: false },
   { codigo: 'VALIDACAO_LOCAL', mensagem: 'Registro bloqueado pelo conector antes do envio (dado inválido).', responsavel: 'cadastro_cliente', transitorio: false },

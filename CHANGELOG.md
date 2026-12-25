@@ -19,12 +19,17 @@
 - Tela Conciliação com o resultado, quem resolve, desde quando a diferença existe e a planilha para o Excel. Só leitura nos dois sistemas.
 - Toda diferença, de documento ou de estoque, é lida duas vezes antes de aparecer. O que está na fila ou em Pendências não conta como diferença.
 
+**Nota fiscal de saída**
+- Pedido faturado: a nota autorizada vai para o pedido no WMS, com número, série, chave, volumes e peso. Mudou no Winthor, atualiza.
+- Nota cancelada só cancela o pedido no WMS quando ele também está cancelado no Winthor. Se foi faturado de novo, só a nota é trocada. Se continua aberto, o conector segura e avisa o supervisor. `movimentos.segurarNotaCancelada: false` avisa o WMS na hora.
+- `movimentos.notaSaida: false` desliga. O intervalo fica em Configurações.
+
 **Linhas do pedido**
 - Cada linha do pedido vai separada, com o seu número. Antes, o mesmo produto em duas linhas era somado.
 - A leitura de volta confere linha por linha.
 
 **Banco do Winthor**
-- Script 02 na versão 1.3: views novas `WMS_CLT_PEDIDOS_TODOS` e `WMS_CLT_ESTOQUE`. É preciso aplicar os scripts 02 e 04 de novo; o assistente mostra o que falta.
+- Script 02 na versão 1.3: views novas `WMS_CLT_PEDIDOS_TODOS`, `WMS_CLT_ESTOQUE` e `WMS_CLT_NFSAIDA`. É preciso aplicar os scripts 02 e 04 de novo; o assistente mostra o que falta.
 
 ## 0.6.0 · em teste
 

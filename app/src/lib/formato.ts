@@ -54,7 +54,7 @@ export function ambiente(c: Pick<StatusConector, 'ambiente' | 'modo'>): { tom: T
 }
 
 const NOMES: Record<string, string> = {
-  PED: 'Pedido', REQ: 'Requisição', NFE: 'Nota', PROD: 'Produto', CLI: 'Cliente', FORN: 'Fornecedor', ROTA: 'Rota', GRP: 'Grupo', TS: 'Tipo de saída', TE: 'Tipo de entrada',
+  PED: 'Pedido', REQ: 'Requisição', NFE: 'Nota', NFS: 'Nota de saída', PROD: 'Produto', CLI: 'Cliente', FORN: 'Fornecedor', ROTA: 'Rota', GRP: 'Grupo', TS: 'Tipo de saída', TE: 'Tipo de entrada',
 };
 
 /** "WTH-PED-123" -> "Pedido 123". A nota usa o número dela; sem ele, o da transação. */
@@ -63,7 +63,7 @@ export function nomeRegistro(chave: string, numero?: string | null): string {
   const m = /^WTH-([A-Z]+)-(.+)$/.exec(chave);
   const nome = m && NOMES[m[1]!];
   if (!nome) return chave;
-  if (m[1] === 'NFE' && !numero) return `Nota da transação ${m[2]}`;
+  if (m[1]!.startsWith('NF') && !numero) return `${nome} da transação ${m[2]}`;
   return `${nome} ${numero ?? m[2]}`;
 }
 

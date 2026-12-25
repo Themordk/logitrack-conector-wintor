@@ -42,9 +42,9 @@ function banco(op: { sem?: string[]; tipos?: Record<string, string>; quebrada?: 
 test('views completas: tudo pronto, e a filial é lida de dentro da view', async () => {
   const c = await conferirViews(banco(), 'ERP');
   assert.equal(c.pronta, true);
-  assert.equal(c.views.length, 13);
+  assert.equal(c.views.length, 14);
   assert.equal(c.filialDasViews, '3');
-  assert.match(relatorioViews(c, { esquema: 'ERP', filial: '3', usuario: 'U', servidor: 's' }), /as 13 views estão completas/);
+  assert.match(relatorioViews(c, { esquema: 'ERP', filial: '3', usuario: 'U', servidor: 's' }), /as 14 views estão completas/);
 });
 
 test('views com problema: diz qual view falta, qual campo falta, o que ele traz e o tipo errado', async () => {
@@ -63,7 +63,7 @@ test('views com problema: diz qual view falta, qual campo falta, o que ele traz 
   assert.match(v('PEDIDOS').campos[2]!.para, /itens/);
 
   const r = relatorioViews(c, { esquema: 'ERP', filial: '4', usuario: 'LOGITRACK_CONECTOR', servidor: 'srv-erp' });
-  for (const esperado of [/3 de 13 views precisam de ajuste/, /WMS_CLT_NFENT_ITEM/, /Falta o campo QTD_ITENS/, /DATA_EMISSAO é VARCHAR2 e deveria ser data/, /filial 3, e a filial escolhida é a 4/, /02_views_wms_clt\.sql/, /NCM/]) assert.match(r, esperado);
+  for (const esperado of [/3 de 14 views precisam de ajuste/, /WMS_CLT_NFENT_ITEM/, /Falta o campo QTD_ITENS/, /DATA_EMISSAO é VARCHAR2 e deveria ser data/, /filial 3, e a filial escolhida é a 4/, /02_views_wms_clt\.sql/, /NCM/]) assert.match(r, esperado);
 });
 
 test('todo campo exigido existe no script que cria as views', async () => {

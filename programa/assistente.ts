@@ -308,6 +308,7 @@ export function juntarConfiguracao(atual: Json, v: unknown): Json {
     movimentos: {
       ...atual.movimentos, ativo: m.ativo === true, dataCorte: txt(m.dataCorte) || null,
       intervaloPedidosSeg: Number(m.intervaloPedidosSeg ?? 60), intervaloSituacaoSeg: Number(m.intervaloSituacaoSeg ?? 120), intervaloNfSeg: Number(m.intervaloNfSeg ?? 120),
+      intervaloNotaSaidaSeg: Number(m.intervaloNotaSaidaSeg ?? 120),
     },
     cadastros: { ...atual.cadastros, intervaloMin: Number(e.cadastros?.intervaloMin ?? 15) },
     conciliacao: { ...atual.conciliacao, ativa: k.ativa !== false, horario: txt(k.horario) || '03:00', dias: Number(k.dias ?? 3), estoque: k.estoque === true },

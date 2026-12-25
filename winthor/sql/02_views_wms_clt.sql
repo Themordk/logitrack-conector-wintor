@@ -11,7 +11,7 @@
    {{ESQUEMA}}.WMS_CLT_* e UPDATE em {{ESQUEMA}}.PCPEDC.
 
    O QUE ESTE SCRIPT FAZ
-   Cria 13 views novas, todas com prefixo WMS_CLT_, que o conector do
+   Cria 14 views novas, todas com prefixo WMS_CLT_, que o conector do
    LogiTrack vai ler. Não altera nenhuma tabela e não mexe nas views
    antigas (WMS_PEDIDOSCAB, WMS_PRODUTOS etc.), que continuam como estão.
 
@@ -576,6 +576,45 @@ SELECT e.codprod                                AS codprod,
    AND NVL(e.qtestger, 0) <> 0;
 
 
+/* ---------------------------------------------------------------------
+   13. WMS_CLT_NFSAIDA
+   Nota fiscal de saída dos pedidos faturados, para a etiqueta e a expedição
+   no WMS. SITUACAO sai do retorno da SEFAZ (SITUACAONFE) e do DTCANCEL:
+     100, 150            AUTORIZADA
+     101, 151, 155       CANCELADA (ou DTCANCEL preenchida)
+     110, 301, 302, 303  DENEGADA
+     demais              AGUARDANDO (o conector não envia)
+   A confirmar com o consultor: SITUACAONFE, AMBIENTENFE e NUMVOLUME.
+   O conector SEMPRE filtra por DATA_SAIDA (últimos dias) ou NUMERO_PEDIDO.
+   --------------------------------------------------------------------- */
+CREATE OR REPLACE VIEW {{esquema}}.wms_clt_nfsaida AS
+SELECT 'WTH-NFS-' || TO_CHAR(n.numtransvenda)   AS codigo_erp,
+       n.numtransvenda                          AS numtransvenda,
+       'WTH-PED-' || TO_CHAR(n.numped)          AS pedido_codigo_erp,
+       n.numped                                 AS numero_pedido,
+       n.numnota                                AS numero_nota,
+       TRIM(n.serie)                            AS serie,
+       TRIM(n.chavenfe)                         AS chave_nfe,
+       CASE WHEN n.dtcancel IS NOT NULL
+              OR TO_CHAR(n.situacaonfe) IN ('101', '151', '155')        THEN 'CANCELADA'
+            WHEN TO_CHAR(n.situacaonfe) IN ('100', '150')               THEN 'AUTORIZADA'
+            WHEN TO_CHAR(n.situacaonfe) IN ('110', '301', '302', '303') THEN 'DENEGADA'
+            ELSE 'AGUARDANDO' END               AS situacao,
+       n.dtsaida                                AS data_saida,
+       n.dtcancel                               AS data_cancelamento,
+       TO_CHAR(n.protocolonfe)                  AS protocolo,
+       CASE WHEN TO_CHAR(n.ambientenfe) IN ('H', '2')
+            THEN '2' ELSE '1' END               AS ambiente,
+       n.vltotal                                AS valor_total,
+       n.vlfrete                                AS valor_frete,
+       n.numvolume                              AS qtd_volumes,
+       n.totpeso                                AS peso_bruto
+  FROM {{esquema}}.pcnfsaid n
+ WHERE TO_CHAR(n.codfilial) = '{{FILIAL}}'
+   AND n.especie = 'NF'
+   AND n.numped > 0;
+
+
 /* =====================================================================
    COMANDO QUE O CONECTOR VAI EXECUTAR (NÃO rodar manualmente)
    Registrado aqui para revisão do DBA, porque é a ÚNICA escrita no
@@ -601,6 +640,7 @@ SELECT e.codprod                                AS codprod,
 /* =====================================================================
    ROLLBACK — remove apenas as views criadas por este script
    =====================================================================
+DROP VIEW {{esquema}}.wms_clt_nfsaida;
 DROP VIEW {{esquema}}.wms_clt_estoque;
 DROP VIEW {{esquema}}.wms_clt_pedidos_situacao;
 DROP VIEW {{esquema}}.wms_clt_pedidos_item;

@@ -153,12 +153,26 @@ function eventosDaMensagem(m: Mensagem, erp: string): EventoDocumento[] {
   return e;
 }
 
+function eventosDaNota(m: Mensagem, numero: string): EventoDocumento[] {
+  const cancelar = m.operacao === 'cancelar';
+  switch (m.estado) {
+    case 'ENVIADO': return [{ em: m.enviado_em ?? m.atualizado_em, titulo: cancelar ? `Nota ${numero} cancelada no WMS` : m.status_resposta === 'updated' ? `Nota ${numero} atualizada no WMS` : `Nota ${numero} registrada no WMS`, detalhe: m.aviso ?? undefined, tom: m.aviso ? 'warning' : cancelar ? 'neutral' : 'success' }];
+    case 'QUARENTENA': return [{ em: m.atualizado_em, titulo: `O WMS recusou a nota ${numero}`, detalhe: m.erro_mensagem ?? undefined, tom: 'danger' }];
+    case 'DESCARTADO': return [];
+    default: return [{ em: m.atualizado_em, titulo: cancelar ? `Cancelamento da nota ${numero} na fila` : `Nota ${numero} na fila`, detalhe: m.erro_mensagem ?? undefined, tom: 'warning' }];
+  }
+}
+
 /** Tudo o que aconteceu com um documento, do mais novo para o mais antigo. */
 export function detalharDocumento(fila: Fila, entidade: Entidade, chave: string, erp: string, emPalavras: (t: string) => string = (t) => t): DetalheDocumento | null {
   const doc = listarDocumentos(fila, { busca: chave, limite: 10 }).documentos.find((d) => d.entidade === entidade && d.chave === chave);
   if (!doc) return null;
   const mensagens = fila.mensagensDe(entidade, chave, 40);
   const eventos = mensagens.flatMap((m) => eventosDaMensagem(m, erp));
+  // As notas do pedido entram na linha do tempo dele.
+  for (const n of entidade === 'documento_saida' ? fila.notasDoPedido(chave) : []) {
+    for (const m of fila.mensagensDe('nota_saida', n.chave, 10)) eventos.push(...eventosDaNota(m, n.numero ?? n.chave));
+  }
   const pend = fila.db.prepare(`SELECT mensagem, criado_em, resolvido_em, resolvido_por, resolvido_motivo FROM pendencia WHERE entidade = ? AND chave = ?`)
     .all(entidade, chave) as { mensagem: string; criado_em: number; resolvido_em: number | null; resolvido_por: string | null; resolvido_motivo: string | null }[];
   for (const p of pend) {

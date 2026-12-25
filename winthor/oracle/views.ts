@@ -95,4 +95,9 @@ export const VIEWS: DefinicaoView[] = [
   { nome: 'WMS_CLT_ESTOQUE', titulo: 'Saldo de estoque, para a conciliação', teste: 'ROWNUM <= 1',
     campos: { CODPROD: 'Código do produto no Winthor', PRODUTO_CODIGO_ERP: 'Produto no WMS', DESCRICAO: 'Nome do produto', QUANTIDADE: 'Saldo físico na filial' },
     extras: { RESERVADA: 'Quantidade reservada', BLOQUEADA: 'Quantidade bloqueada' }, tipos: { QUANTIDADE: 'numero' } },
+  { nome: 'WMS_CLT_NFSAIDA', titulo: 'Notas fiscais de saída dos pedidos', teste: 'ROWNUM <= 1',
+    campos: { CODIGO_ERP: 'Código da nota no WMS', NUMTRANSVENDA: 'Transação da nota no Winthor', PEDIDO_CODIGO_ERP: 'Pedido da nota', NUMERO_PEDIDO: 'Número do pedido', NUMERO_NOTA: 'Número da nota', SERIE: 'Série da nota',
+      CHAVE_NFE: 'Chave de acesso', SITUACAO: 'Autorizada, cancelada ou denegada', DATA_SAIDA: 'Data da nota', DATA_CANCELAMENTO: 'Data do cancelamento', AMBIENTE: 'Produção ou homologação da SEFAZ', VALOR_TOTAL: 'Valor da nota' },
+    extras: { PROTOCOLO: 'Protocolo de autorização', VALOR_FRETE: 'Valor do frete', QTD_VOLUMES: 'Quantidade de volumes', PESO_BRUTO: 'Peso bruto' },
+    tipos: { NUMTRANSVENDA: 'numero', NUMERO_PEDIDO: 'numero', DATA_SAIDA: 'data', DATA_CANCELAMENTO: 'data', VALOR_TOTAL: 'numero' } },
 ];

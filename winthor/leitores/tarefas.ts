@@ -5,6 +5,7 @@ import { conciliarDocumentos, conciliarEstoque } from '../conciliacao.js';
 import { exigirViews } from '../conferencia-views.js';
 import type { FonteDados } from '../oracle/fonte.js';
 import { lerCadastros } from './cadastros.js';
+import { lerNotasSaida } from './nota-saida.js';
 import { acompanharPedidos, lerNfEntrada, lerPedidos } from './movimentos.js';
 
 type Tarefa = TarefaErp<FonteDados>;
@@ -98,6 +99,15 @@ export function tarefasMovimentos(cfg: ConfigConector): Tarefa[] {
         // A segunda leitura de uma nota nova não espera um intervalo longo escolhido pelo cliente.
         const espera = m.estabilidadeNfSeg * 1000 + 1_000;
         if (c.emObservacao > 0 && espera < m.intervaloNfSeg * 1000) ctx.anteciparTarefa('nf-entrada', espera);
+      },
+    });
+  }
+  if (m.pedidos && m.notaSaida) {
+    tarefas.push({
+      nome: 'nota-saida', titulo: 'Notas de saída', intervaloMs: m.intervaloNotaSaidaSeg * 1000,
+      async executar(ctx) {
+        await exigir(ctx, 'NFSAIDA', 'PEDIDOS_SITUACAO');
+        await lerNotasSaida(contexto(ctx));
       },
     });
   }
