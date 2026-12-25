@@ -93,7 +93,7 @@ function detalhe(chave: string): DetalheDocumento {
   const t = d.atualizadoEm;
   const inicio: DetalheDocumento['eventos'] = [
     { em: t - 58 * min, titulo: 'Marcado como importado no Winthor', tom: 'success' }, { em: t - 58 * min, titulo: 'Conferido item a item no WMS', tom: 'success' },
-    { em: t - 58.2 * min, titulo: 'Aceito pelo WMS', tom: 'success' }, { em: t - 59 * min, titulo: 'Lido no Winthor', detalhe: `${d.itens} itens, colocado na fila`, tom: 'neutral' },
+    { em: t - 58.2 * min, titulo: 'Aceito pelo WMS', tom: 'success' }, { em: t - 59 * min, titulo: 'Lido no Winthor', detalhe: `${d.itens} ${d.itens === 1 ? 'item' : 'itens'}, colocado na fila`, tom: 'neutral' },
   ];
   return {
     ...d,
