@@ -2,7 +2,7 @@
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "CORE LogiTrack - Conector Winthor",
   "mainBinaryName": "CORE-LogiTrack-Conector-Winthor",
-  "version": "0.7.0",
+  "version": "0.8.0",
   "identifier": "br.com.corelogitrack.conector-winthor",
   "build": {
     "beforeDevCommand": "npm run dev",

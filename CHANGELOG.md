@@ -1,5 +1,20 @@
 # Histórico de versões
 
+## 0.8.0 · em desenvolvimento
+
+**Ligação com o WMS** (precisa do WMS com as rotas do conector; sem elas, tudo segue como na 0.7)
+- O computador se registra no WMS. Só um por empresa lê e envia: o segundo para e mostra qual está no lugar. A troca é liberada na tela do WMS e então acontece sozinha, sem perder a fila.
+- Sinal de vida a cada 5 minutos: Winthor, fila, espaço em disco, rotinas e versão das views. É ele que permite o aviso de conector parado.
+- Três pedidos a distância, e só eles: diagnóstico, rodar uma leitura e tentar de novo um documento. Cada pedido roda uma vez.
+- Aviso de versão nova na tela Suporte.
+
+**Computador trocado ou fila perdida**
+- Com a fila nova, o conector pergunta ao WMS o que já foi enviado antes de ler pedidos e notas, e volta a acompanhar cancelamento e alteração. Nada é enviado de novo.
+- Documento que não existe neste Winthor não é tocado. Pedido ainda não marcado é conferido e marcado pelo caminho de sempre.
+
+**Selo dos itens**
+- Todo documento vai com um código calculado dos itens. O WMS refaz a conta com o que recebeu e com o que gravou e recusa o documento inteiro se não bater. O conector manda mais uma vez e, se repetir, para e avisa.
+
 ## 0.7.0 · em desenvolvimento
 
 **Pedido alterado no Winthor**
