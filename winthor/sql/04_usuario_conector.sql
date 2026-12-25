@@ -4,7 +4,7 @@
 
    POR QUE ESTE SCRIPT (recomendado antes do go-live, não obrigatório)
    Segurança: o conector passa a usar um usuário que só consegue LER as
-   11 views WMS_CLT_* e MARCAR o pedido como importado (LOCALIZACAOPEDIDO
+   15 views WMS_CLT_* e MARCAR o pedido como importado (LOCALIZACAOPEDIDO
    e DTWMS), em vez do SYSTEM, que pode alterar qualquer coisa do banco.
    O perfil próprio evita que a senha expire e pare o conector.
 
@@ -18,8 +18,9 @@
      "Executar script" (Alt+X).
    - Antes, troque a senha na linha marcada com <<< SENHA. Use uma senha
      forte (letras, números e símbolo) e guarde: ela será digitada no
-     "conector configurar".
+     aplicativo do conector.
    - Não altera nada nas tabelas do Winthor.
+   - Versão anterior já instalada: rode só o PASSO 4 (o usuário já existe).
 
    DESFAZER: ver bloco "ROLLBACK" no fim.
    ===================================================================== */
@@ -76,8 +77,12 @@ GRANT SELECT ON {{esquema}}.wms_clt_embalagens       TO logitrack_conector;
 GRANT SELECT ON {{esquema}}.wms_clt_nfent            TO logitrack_conector;
 GRANT SELECT ON {{esquema}}.wms_clt_nfent_item       TO logitrack_conector;
 GRANT SELECT ON {{esquema}}.wms_clt_pedidos          TO logitrack_conector;
+GRANT SELECT ON {{esquema}}.wms_clt_pedidos_todos    TO logitrack_conector;
 GRANT SELECT ON {{esquema}}.wms_clt_pedidos_item     TO logitrack_conector;
 GRANT SELECT ON {{esquema}}.wms_clt_pedidos_situacao TO logitrack_conector;
+GRANT SELECT ON {{esquema}}.wms_clt_estoque          TO logitrack_conector;
+GRANT SELECT ON {{esquema}}.wms_clt_nfsaida          TO logitrack_conector;
+GRANT SELECT ON {{esquema}}.wms_clt_versao           TO logitrack_conector;
 
 -- Marcação do pedido importado: UPDATE só nas duas colunas.
 GRANT UPDATE (localizacaopedido, dtwms) ON {{esquema}}.pcpedc TO logitrack_conector;
@@ -107,11 +112,10 @@ SELECT privilege, owner, table_name, column_name
 
 
 /* =====================================================================
-   DEPOIS DO SCRIPT, NO SERVIDOR DO CONECTOR
-   1. Em config\conector.json troque:  "usuario": "LOGITRACK_CONECTOR"
-   2. node --disable-warning=ExperimentalWarning dist\src\index.js configurar
-      (senha nova do Oracle + a mesma API Key)
-   3. node --disable-warning=ExperimentalWarning dist\src\index.js diagnostico
+   DEPOIS DO SCRIPT
+   No aplicativo do conector, abra Configurações > Banco de dados, informe
+   o usuário LOGITRACK_CONECTOR e a senha nova, e clique em Testar conexão.
+   O passo seguinte, Views do Winthor, confere as 15 views campo a campo.
    ===================================================================== */
 
 

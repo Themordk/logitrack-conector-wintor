@@ -1,5 +1,5 @@
 /**
- * As views WMS_CLT_* (script 02_views_wms_clt.sql, versão 1.2) e os campos que o conector espera.
+ * As views WMS_CLT_* (script 02_views_wms_clt.sql, versão 1.3) e os campos que o conector espera.
  *
  * O assistente e o diagnóstico conferem esta lista contra o banco: view que não foi criada,
  * campo que falta ou veio com o tipo errado aparece antes de virar erro de envio, com o que o
@@ -8,6 +8,9 @@
  * `teste` é uma condição barata para ver se a view responde sem varrer o histórico
  * (as views de movimento são sempre lidas por chave ou por janela de data).
  */
+/** Versão do script 02 que este conector pede. Muda junto com o script. */
+export const VERSAO_VIEWS = '1.3';
+
 export type TipoCampo = 'numero' | 'data';
 
 export interface DefinicaoView {
@@ -24,6 +27,13 @@ export interface DefinicaoView {
 }
 
 const CODIGO = 'Código único que o conector usa no WMS';
+
+const CABECALHO_PEDIDO = {
+  ORIGEM: 'Se é pedido ou requisição', NUMERO: 'Número no Winthor', CODIGO_ERP: CODIGO, NUMERO_PEDIDO: 'Número que aparece no WMS', PARCEIRO_CODIGO_ERP: 'Cliente do pedido',
+  TIPO_SAIDA_CODIGO_ERP: 'Tipo de saída no WMS', DATA_EMISSAO: 'Data do pedido', VALOR_PEDIDO: 'Valor do pedido', ROTA_CODIGO_ERP: 'Rota de entrega', NUMCAR: 'Número da carga', PLACA: 'Placa do veículo',
+  VEICULO: 'Veículo', VENDEDOR: 'Vendedor', PRIORIDADE_WINTHOR: 'Prioridade do pedido', POSICAO: 'Situação do pedido no Winthor', QTD_ITENS: 'Quantidade de itens, usada para conferir se todos vieram',
+};
+const EXTRAS_PEDIDO = { CODIGO_PARCEIRO_ORIGEM: 'Código do cliente no Winthor', ORIGEMPED: 'Canal que gerou o pedido' };
 
 export const VIEWS: DefinicaoView[] = [
   { nome: 'WMS_CLT_TIPOS_MOVIMENTO', titulo: 'Tipos de entrada e de saída', teste: 'ROWNUM <= 1',
@@ -59,7 +69,7 @@ export const VIEWS: DefinicaoView[] = [
       VALOR_TOTAL_PRODUTOS: 'Valor dos produtos, usado para conferir se todos os itens vieram', VALOR_TOTAL_NOTA: 'Valor total da nota',
       QTD_ITENS: 'Quantidade de itens, usada para conferir se todos vieram', QTD_CODOPER: 'Quantas operações diferentes há na nota', CANCELADA: 'Se a nota foi cancelada',
     },
-    extras: { ESPECIE: 'Espécie do documento', CODIGO_PARCEIRO_ORIGEM: 'Código do parceiro no Winthor' },
+    extras: { ASSINATURA_ITENS: 'Resumo dos itens; sem ele, o conector relê todos os itens a cada ciclo', ESPECIE: 'Espécie do documento', CODIGO_PARCEIRO_ORIGEM: 'Código do parceiro no Winthor' },
     tipos: { NUMTRANSENT: 'numero', DATA_EMISSAO: 'data', DATA_ENTRADA: 'data', QTD_ITENS: 'numero' } },
   { nome: 'WMS_CLT_NFENT_ITEM', titulo: 'Itens das notas de entrada', teste: 'NUMTRANSENT = -1',
     campos: {
@@ -67,20 +77,17 @@ export const VIEWS: DefinicaoView[] = [
     },
     extras: { DOCUMENTO_CODIGO_ERP: 'Nota a que o item pertence', VALOR_UNITARIO: 'Valor unitário' },
     tipos: { NUMTRANSENT: 'numero', QUANTIDADE: 'numero' } },
-  { nome: 'WMS_CLT_PEDIDOS', titulo: 'Pedidos de venda e requisições', teste: 'ROWNUM <= 1',
-    campos: {
-      ORIGEM: 'Se é pedido ou requisição', NUMERO: 'Número no Winthor', CODIGO_ERP: CODIGO, NUMERO_PEDIDO: 'Número que aparece no WMS', PARCEIRO_CODIGO_ERP: 'Cliente do pedido',
-      TIPO_SAIDA_CODIGO_ERP: 'Tipo de saída no WMS', DATA_EMISSAO: 'Data do pedido', VALOR_PEDIDO: 'Valor do pedido', ROTA_CODIGO_ERP: 'Rota de entrega', NUMCAR: 'Número da carga', PLACA: 'Placa do veículo',
-      VEICULO: 'Veículo', VENDEDOR: 'Vendedor', PRIORIDADE_WINTHOR: 'Prioridade do pedido', POSICAO: 'Situação do pedido no Winthor', QTD_ITENS: 'Quantidade de itens, usada para conferir se todos vieram',
-    },
-    extras: { CODIGO_PARCEIRO_ORIGEM: 'Código do cliente no Winthor', ORIGEMPED: 'Canal que gerou o pedido' },
-    tipos: { NUMERO: 'numero', DATA_EMISSAO: 'data', QTD_ITENS: 'numero' } },
+  { nome: 'WMS_CLT_PEDIDOS', titulo: 'Pedidos de venda e requisições a enviar', teste: 'ROWNUM <= 1',
+    campos: CABECALHO_PEDIDO, extras: EXTRAS_PEDIDO, tipos: { NUMERO: 'numero', DATA_EMISSAO: 'data', QTD_ITENS: 'numero' } },
+  { nome: 'WMS_CLT_PEDIDOS_TODOS', titulo: 'Pedidos já importados ou faturados, para reenvio e conciliação', teste: "ORIGEM = 'PED' AND NUMERO = -1",
+    campos: { ...CABECALHO_PEDIDO, LOCALIZACAOPEDIDO: 'Marca de pedido já importado pelo WMS', DATA_PEDIDO: 'Data em que o pedido foi digitado' }, extras: EXTRAS_PEDIDO,
+    tipos: { NUMERO: 'numero', DATA_EMISSAO: 'data', DATA_PEDIDO: 'data', QTD_ITENS: 'numero' } },
   { nome: 'WMS_CLT_PEDIDOS_ITEM', titulo: 'Itens dos pedidos', teste: "ORIGEM = 'PED' AND NUMERO = -1",
     campos: {
-      ORIGEM: 'Se é pedido ou requisição', NUMERO: 'Número no Winthor', CODPROD: 'Código do produto no Winthor', PRODUTO_CODIGO_ERP: 'Produto no WMS', QUANTIDADE: 'Quantidade do item', VALOR_TOTAL: 'Valor total do item',
+      ORIGEM: 'Se é pedido ou requisição', NUMERO: 'Número no Winthor', SEQ: 'Número da linha do item, usado para separar linhas do mesmo produto', CODPROD: 'Código do produto no Winthor', PRODUTO_CODIGO_ERP: 'Produto no WMS', QUANTIDADE: 'Quantidade do item', VALOR_TOTAL: 'Valor total do item',
     },
-    extras: { DOCUMENTO_CODIGO_ERP: 'Pedido a que o item pertence', SEQ: 'Número da linha do item, que será usado no corte', VALOR_UNITARIO: 'Valor unitário' },
-    tipos: { NUMERO: 'numero', QUANTIDADE: 'numero' } },
+    extras: { DOCUMENTO_CODIGO_ERP: 'Pedido a que o item pertence', VALOR_UNITARIO: 'Valor unitário' },
+    tipos: { NUMERO: 'numero', QUANTIDADE: 'numero', SEQ: 'numero' } },
   { nome: 'WMS_CLT_PEDIDOS_SITUACAO', titulo: 'Cancelamento e mudança dos pedidos', teste: "ORIGEM = 'PED' AND NUMERO = -1",
     campos: {
       ORIGEM: 'Se é pedido ou requisição', NUMERO: 'Número no Winthor', CODIGO_ERP: CODIGO, POSICAO: 'Situação do pedido no Winthor', LOCALIZACAOPEDIDO: 'Marca de pedido já importado pelo WMS',
@@ -88,4 +95,12 @@ export const VIEWS: DefinicaoView[] = [
     },
     extras: { SOMA_QUANTIDADE: 'Soma das quantidades' },
     tipos: { NUMERO: 'numero' } },
+  { nome: 'WMS_CLT_ESTOQUE', titulo: 'Saldo de estoque, para a conciliação', teste: 'ROWNUM <= 1',
+    campos: { CODPROD: 'Código do produto no Winthor', PRODUTO_CODIGO_ERP: 'Produto no WMS', DESCRICAO: 'Nome do produto', QUANTIDADE: 'Saldo físico na filial' },
+    extras: { RESERVADA: 'Quantidade reservada', BLOQUEADA: 'Quantidade bloqueada' }, tipos: { QUANTIDADE: 'numero' } },
+  { nome: 'WMS_CLT_NFSAIDA', titulo: 'Notas fiscais de saída dos pedidos', teste: 'ROWNUM <= 1',
+    campos: { CODIGO_ERP: 'Código da nota no WMS', NUMTRANSVENDA: 'Transação da nota no Winthor', PEDIDO_CODIGO_ERP: 'Pedido da nota', NUMERO_PEDIDO: 'Número do pedido', NUMERO_NOTA: 'Número da nota', SERIE: 'Série da nota',
+      CHAVE_NFE: 'Chave de acesso', SITUACAO: 'Autorizada, cancelada ou denegada', DATA_SAIDA: 'Data da nota', DATA_CANCELAMENTO: 'Data do cancelamento', AMBIENTE: 'Produção ou homologação da SEFAZ', VALOR_TOTAL: 'Valor da nota' },
+    extras: { PROTOCOLO: 'Protocolo de autorização', VALOR_FRETE: 'Valor do frete', QTD_VOLUMES: 'Quantidade de volumes', PESO_BRUTO: 'Peso bruto' },
+    tipos: { NUMTRANSVENDA: 'numero', NUMERO_PEDIDO: 'numero', DATA_SAIDA: 'data', DATA_CANCELAMENTO: 'data', VALOR_TOTAL: 'numero' } },
 ];

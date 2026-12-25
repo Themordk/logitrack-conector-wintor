@@ -1,5 +1,44 @@
 # Histórico de versões
 
+## 0.7.0 · em desenvolvimento
+
+**Pedido alterado no Winthor**
+- Pedido ou requisição que muda depois de ir ao WMS é cancelado lá e reenviado sozinho, inteiro e conferido de novo. Vale para itens, quantidade, cliente, tipo e rota. Mudança só de observação, vendedor ou valor não desfaz a separação.
+- Se o WMS não deixa cancelar, por exemplo com a conferência já iniciada, o painel mostra o que mudou e o conector tenta de novo a cada 30 minutos.
+- Se o pedido volta ao que era, a troca é desfeita. Nota de entrada alterada continua virando pendência.
+- Precisa que a conexão no WMS permita reenviar pedido cancelado. `movimentos.reenviarAlterados: false` volta a só avisar.
+
+**Telas novas**
+- Documentos: busca pelo número do pedido, da requisição ou da nota, com a linha do tempo e os itens enviados.
+- Pendências: agrupadas pelo motivo, com quem resolve e o que fazer. Tentar de novo não pede mais administrador e fica registrado com o usuário do Windows.
+- As telas mostram número e código do cliente, nunca nome ou CPF/CNPJ.
+
+**Conciliação diária**
+- Uma vez por dia (03:00, editável), compara pedidos, requisições e notas dos últimos 3 dias no Winthor e no WMS, nos dois sentidos: o que falta no WMS, o que está cancelado em um só, e itens ou quantidades diferentes.
+- Comparação de estoque por produto, desligada até a contagem inicial no WMS.
+- Tela Conciliação com o resultado, quem resolve, desde quando a diferença existe e a planilha para o Excel. Só leitura nos dois sistemas.
+- Toda diferença, de documento ou de estoque, é lida duas vezes antes de aparecer. O que está na fila ou em Pendências não conta como diferença.
+
+**Nota fiscal de saída**
+- Pedido faturado: a nota autorizada vai para o pedido no WMS, com número, série, chave, volumes e peso. Mudou no Winthor, atualiza.
+- Nota cancelada só cancela o pedido no WMS quando ele também está cancelado no Winthor. Se foi faturado de novo, só a nota é trocada. Se continua aberto, o conector segura e avisa o supervisor. `movimentos.segurarNotaCancelada: false` avisa o WMS na hora.
+- `movimentos.notaSaida: false` desliga. O intervalo fica em Configurações.
+
+**Linhas do pedido**
+- Cada linha do pedido vai separada, com o seu número. Antes, o mesmo produto em duas linhas era somado.
+- A leitura de volta confere linha por linha.
+
+**Suporte e configuração**
+- Tela Suporte: diagnóstico, pacote para o suporte, dados do conector e últimas ações, com quem fez, o valor antigo e o novo. Senha e chave nunca aparecem.
+- Configurações: ler menos fora do horário de trabalho, voltar ao padrão, e aviso quando a leitura demora mais da metade do intervalo.
+
+**Leitura mais leve**
+- Nota de entrada que não mudou não tem mais os itens lidos a cada ciclo. O conector compara um resumo que vem na própria view.
+- As views têm versão. O assistente e o diagnóstico avisam quando o banco está com scripts antigos.
+
+**Banco do Winthor**
+- Script 02 na versão 1.3: views novas `WMS_CLT_PEDIDOS_TODOS`, `WMS_CLT_ESTOQUE`, `WMS_CLT_NFSAIDA` e `WMS_CLT_VERSAO`. É preciso aplicar os scripts 02 e 04 de novo; o assistente mostra o que falta.
+
 ## 0.6.0 · em teste
 
 **Configuração dentro do aplicativo**

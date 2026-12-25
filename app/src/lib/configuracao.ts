@@ -9,8 +9,10 @@ export interface DadosConfiguracao {
   wms: { ambiente: 'homologacao' | 'producao'; urlBase: string; chave: string; proxy: string };
   modo: 'normal' | 'simulacao';
   fuso: string;
-  movimentos: { ativo: boolean; dataCorte: string; intervaloPedidosSeg: number; intervaloSituacaoSeg: number; intervaloNfSeg: number };
+  movimentos: { ativo: boolean; dataCorte: string; intervaloPedidosSeg: number; intervaloSituacaoSeg: number; intervaloNfSeg: number; intervaloNotaSaidaSeg: number };
   cadastros: { intervaloMin: number };
+  expediente: { ativo: boolean; inicio: string; fim: string; intervaloForaMin: number };
+  conciliacao: { ativa: boolean; horario: string; dias: number; estoque: boolean };
 }
 
 export interface RespostaConfiguracao extends RespostaAcao {
@@ -46,6 +48,7 @@ export interface ResultadoViews {
   pronta: boolean;
   views: SituacaoView[];
   filialDasViews: string | null;
+  versao: { esperada: string; encontrada: string | null; antiga: boolean };
   podeMarcar: boolean;
   mensagemMarcacao: string;
 }
@@ -69,6 +72,19 @@ export const FUSOS: [string, string][] = [
   ['America/Rio_Branco', 'Rio Branco (AC)'],
 ];
 
+/** "3", "330" e "3:30" viram "03:00", "03:30" e "03:30"; o que não for hora fica como está. */
+export function normalizarHora(t: string): string {
+  const m = /^(\d{1,2}):?(\d{2})?$/.exec(t.trim());
+  return m && Number(m[1]) < 24 && Number(m[2] ?? 0) < 60 ? `${m[1]!.padStart(2, '0')}:${m[2] ?? '00'}` : t.trim();
+}
+
+/** Intervalos recomendados, do botão "Restaurar padrão". */
+export const PADRAO = {
+  movimentos: { intervaloPedidosSeg: 60, intervaloSituacaoSeg: 120, intervaloNfSeg: 120, intervaloNotaSaidaSeg: 120 },
+  cadastros: { intervaloMin: 15 },
+  expediente: { ativo: false, inicio: '06:00', fim: '20:00', intervaloForaMin: 15 },
+};
+
 /** O que ainda impede salvar; vazio = pode salvar. */
 export function faltaParaSalvar(d: DadosConfiguracao, wmsTestado: boolean, bancoTestado: boolean): string[] {
   const f: string[] = [];
@@ -78,5 +94,8 @@ export function faltaParaSalvar(d: DadosConfiguracao, wmsTestado: boolean, banco
   if (!d.wms.urlBase) f.push('Informe o endereço do WMS.');
   if (d.modo === 'normal' && !wmsTestado) f.push('Para enviar ao WMS, teste a conexão com ele.');
   if (d.movimentos.ativo && !/^\d{4}-\d{2}-\d{2}$/.test(d.movimentos.dataCorte)) f.push('Informe a partir de qual data os documentos serão enviados.');
+  const hora = /^([01]\d|2[0-3]):[0-5]\d$/;
+  if (d.expediente.ativo && (!hora.test(d.expediente.inicio) || !hora.test(d.expediente.fim) || d.expediente.inicio === d.expediente.fim)) f.push('Informe o início e o fim do horário de trabalho, por exemplo 06:00 e 20:00.');
+  if (d.conciliacao.ativa && !hora.test(d.conciliacao.horario)) f.push('Informe o horário da conciliação, por exemplo 03:00.');
   return f;
 }

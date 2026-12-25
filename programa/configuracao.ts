@@ -23,6 +23,7 @@ import type { Logger } from '../motor/log.js';
 import { relatorioViews } from '../winthor/conferencia-views.js';
 import { explicarErroOracle } from '../winthor/oracle/erros.js';
 import { lerScript, preencherScript, SCRIPTS_SQL } from '../winthor/sql.js';
+import { compararConfiguracao, type Mudanca } from './acoes.js';
 import {
   ErroPreenchimento, enderecosOracle, juntarConfiguracao, lerDadosOracle, lerDadosWms, procurarInstantClient, proxySemSenha, separarEndereco, URL_PRODUCAO,
   type ExecutarPedido, type ResultadoOracle, type ResultadoViews, type ResultadoWms,
@@ -39,7 +40,7 @@ export interface OpcoesConfiguracao {
   log: Logger;
   executar: ExecutarPedido;
   /** Chamado depois de gravar. Devolve true quando o serviço do Windows precisa ser reiniciado. */
-  aoAplicar(nova: ReturnType<typeof validarConfig>, usuario: string): boolean;
+  aoAplicar(nova: ReturnType<typeof validarConfig>, usuario: string, mudancas: Mudanca[]): boolean;
 }
 
 type Rascunho = { venceEm: number } & ({ bruta: Json; segredos: Segredos } | { pasta: string });
@@ -137,9 +138,11 @@ export function rotasConfiguracao(op: OpcoesConfiguracao): Record<string, Rota> 
             fuso: b.fuso ?? 'America/Sao_Paulo',
             movimentos: {
               ativo: m.ativo === true, dataCorte: m.dataCorte ?? '', intervaloPedidosSeg: m.intervaloPedidosSeg ?? 60,
-              intervaloSituacaoSeg: m.intervaloSituacaoSeg ?? 120, intervaloNfSeg: m.intervaloNfSeg ?? 120,
+              intervaloSituacaoSeg: m.intervaloSituacaoSeg ?? 120, intervaloNfSeg: m.intervaloNfSeg ?? 120, intervaloNotaSaidaSeg: m.intervaloNotaSaidaSeg ?? 120,
             },
             cadastros: { intervaloMin: b.cadastros?.intervaloMin ?? 15 },
+            expediente: { ativo: b.expediente?.ativo === true, inicio: b.expediente?.inicio ?? '06:00', fim: b.expediente?.fim ?? '20:00', intervaloForaMin: b.expediente?.intervaloForaMin ?? 15 },
+            conciliacao: { ativa: b.conciliacao?.ativa !== false, horario: b.conciliacao?.horario ?? '03:00', dias: b.conciliacao?.dias ?? 3, estoque: b.conciliacao?.estoque === true },
           },
         };
       },
@@ -226,9 +229,12 @@ export function rotasConfiguracao(op: OpcoesConfiguracao): Record<string, Rota> 
         }
         const cfg = validarConfig(r.bruta, pastaBase, op.caminhoConfig);
         const usuario = String(corpo.usuario ?? 'administrador');
+        const antes = lerBruta();
+        const s = guardados(antes);
+        const mudancas = compararConfiguracao(antes, r.bruta, { senha: !!s && s.oracleSenha !== r.segredos.oracleSenha, chave: !!s && s.apiKey !== r.segredos.apiKey });
         gravar(cfg.segredos.arquivo, r);
-        op.log.info('configuracao.aplicada', { usuario, ambiente: cfg.ambiente, modo: cfg.modo, servidor: cfg.oracle.connectString, esquema: cfg.oracle.schema, filial: cfg.oracle.filial });
-        return { ok: true, reiniciarServico: op.aoAplicar(cfg, usuario), mensagem: 'Configuração gravada.' };
+        op.log.info('configuracao.aplicada', { usuario, ambiente: cfg.ambiente, modo: cfg.modo, servidor: cfg.oracle.connectString, esquema: cfg.oracle.schema, filial: cfg.oracle.filial, mudancas: mudancas.map((m) => m.campo) });
+        return { ok: true, reiniciarServico: op.aoAplicar(cfg, usuario, mudancas), mensagem: 'Configuração gravada.' };
       }),
     },
   };

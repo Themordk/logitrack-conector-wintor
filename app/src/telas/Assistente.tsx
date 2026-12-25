@@ -2,12 +2,14 @@ import { useEffect, useId, useRef, useState } from 'react';
 import { Loader2 } from 'lucide-react';
 import type { AvisoDados } from '@/components/Aviso';
 import { Cabecalho, Rodape } from '@/components/Cabecalho';
+import { Quadro } from '@/components/Quadro';
 import { SectionCard, StatusPill, type Tone } from '@/components/ds';
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
 import { Input } from '@/components/ui/input';
 import { conector } from '@/lib/conector';
-import { faltaParaSalvar, FUSOS, type DadosConfiguracao, type RespostaConfiguracao, type ResultadoOracle, type ResultadoViews, type ResultadoWms, type SituacaoView } from '@/lib/configuracao';
+import { duracao, lenta } from '@/lib/formato';
+import { faltaParaSalvar, normalizarHora, FUSOS, PADRAO, type DadosConfiguracao, type RespostaConfiguracao, type ResultadoOracle, type ResultadoViews, type ResultadoWms, type SituacaoView } from '@/lib/configuracao';
 import type { StatusGeral } from '@/lib/tipos';
 import { cn } from '@/lib/utils';
 
@@ -68,6 +70,11 @@ export function Assistente({ status, avisar, aoFechar, aoSalvar }: {
   const mudarOrigem = (v: Partial<DadosConfiguracao['oracle']>) => setD({ ...dados, oracle: { ...dados.oracle, ...v } });
   const mudarWms = (v: Partial<DadosConfiguracao['wms']>) => { setD({ ...dados, wms: { ...dados.wms, ...v } }); setWms(null); };
   const mudarMov = (v: Partial<DadosConfiguracao['movimentos']>) => setD({ ...dados, movimentos: { ...dados.movimentos, ...v } });
+
+  const mudarCon = (v: Partial<DadosConfiguracao['conciliacao']>) => setD({ ...dados, conciliacao: { ...dados.conciliacao, ...v } });
+
+  const mudarExp = (v: Partial<DadosConfiguracao['expediente']>) => setD({ ...dados, expediente: { ...dados.expediente, ...v } });
+  const demorou = (nome: string) => status.conector?.rotinas?.find((r) => r.nome === nome)?.ultimaDuracaoMs ?? null;
 
   async function rodar(nome: string, fn: () => Promise<void>) {
     setOcupado(nome);
@@ -254,6 +261,7 @@ export function Assistente({ status, avisar, aoFechar, aoSalvar }: {
                 </SectionCard>
 
                 {filialTrocada && <Quadro tom="danger" titulo={`As views são da filial ${views!.r.filialDasViews}`} texto={`A filial escolhida é a ${dados.oracle.filial}. O conector só lê o que as views trazem: escolha a filial ${views!.r.filialDasViews} ou peça para recriar as views com os scripts da filial ${dados.oracle.filial}.`} />}
+                {views && viewsRuins.length === 0 && views.r.versao.antiga && <Quadro tom="warning" titulo="Há uma versão mais nova das views" texto={`${views.r.versao.encontrada ? `As do banco são da versão ${views.r.versao.encontrada}` : 'As do banco não informam a versão'} e este conector pede a ${views.r.versao.esperada}. Peça à TI para aplicar os scripts 02 e 04 de novo.`} />}
                 {erroViews && <Quadro tom="danger" titulo="Não foi possível conferir as views" texto={erroViews} />}
 
                 <SectionCard
@@ -333,12 +341,43 @@ export function Assistente({ status, avisar, aoFechar, aoSalvar }: {
                     )}
                   </div>
                 </SectionCard>
-                <SectionCard title="De quanto em quanto tempo ler o Winthor">
+                <SectionCard
+                  title="De quanto em quanto tempo ler o Winthor" description="Vale a partir do momento em que você salvar"
+                  actions={<Button size="sm" variant="ghost" onClick={() => setD({ ...dados, movimentos: { ...dados.movimentos, ...PADRAO.movimentos }, cadastros: PADRAO.cadastros, expediente: PADRAO.expediente })}>Restaurar padrão</Button>}
+                >
                   <div className="grid grid-cols-2 gap-3">
-                    <Intervalo rotulo="Cadastros" unidade="minutos" min={5} max={1440} valor={dados.cadastros.intervaloMin} mudar={(v) => setD({ ...dados, cadastros: { intervaloMin: v } })} />
-                    <Intervalo rotulo="Pedidos novos" unidade="segundos" min={15} max={3600} valor={dados.movimentos.intervaloPedidosSeg} mudar={(v) => mudarMov({ intervaloPedidosSeg: v })} desligado={!dados.movimentos.ativo} />
-                    <Intervalo rotulo="Cancelamento e mudança de pedidos" unidade="segundos" min={30} max={3600} valor={dados.movimentos.intervaloSituacaoSeg} mudar={(v) => mudarMov({ intervaloSituacaoSeg: v })} desligado={!dados.movimentos.ativo} />
-                    <Intervalo rotulo="Notas de entrada" unidade="segundos" min={30} max={3600} valor={dados.movimentos.intervaloNfSeg} mudar={(v) => mudarMov({ intervaloNfSeg: v })} desligado={!dados.movimentos.ativo} />
+                    <Intervalo rotulo="Cadastros" ultimaMs={demorou('cadastros')} unidade="minutos" min={5} max={1440} valor={dados.cadastros.intervaloMin} mudar={(v) => setD({ ...dados, cadastros: { intervaloMin: v } })} />
+                    <Intervalo rotulo="Pedidos novos" ultimaMs={demorou('pedidos')} unidade="segundos" min={15} max={3600} valor={dados.movimentos.intervaloPedidosSeg} mudar={(v) => mudarMov({ intervaloPedidosSeg: v })} desligado={!dados.movimentos.ativo} />
+                    <Intervalo rotulo="Cancelamento e mudança de pedidos" ultimaMs={demorou('situacao-pedidos')} unidade="segundos" min={30} max={3600} valor={dados.movimentos.intervaloSituacaoSeg} mudar={(v) => mudarMov({ intervaloSituacaoSeg: v })} desligado={!dados.movimentos.ativo} />
+                    <Intervalo rotulo="Notas de entrada" ultimaMs={demorou('nf-entrada')} unidade="segundos" min={30} max={3600} valor={dados.movimentos.intervaloNfSeg} mudar={(v) => mudarMov({ intervaloNfSeg: v })} desligado={!dados.movimentos.ativo} />
+                    <Intervalo rotulo="Notas de saída" ultimaMs={demorou('nota-saida')} unidade="segundos" min={30} max={3600} valor={dados.movimentos.intervaloNotaSaidaSeg} mudar={(v) => mudarMov({ intervaloNotaSaidaSeg: v })} desligado={!dados.movimentos.ativo} />
+                  </div>
+                  <div className="mt-4 space-y-3 border-t border-border pt-4">
+                    <Checkbox checked={dados.expediente.ativo} onChange={(ativo) => mudarExp({ ativo })}>Ler menos fora do horário de trabalho</Checkbox>
+                    {dados.expediente.ativo && (
+                      <div className="grid grid-cols-3 gap-3">
+                        <Hora rotulo="Começa às" valor={dados.expediente.inicio} mudar={(inicio) => mudarExp({ inicio })} />
+                        <Hora rotulo="Termina às" valor={dados.expediente.fim} mudar={(fim) => mudarExp({ fim })} />
+                        <Intervalo rotulo="Fora dele, ler a cada" unidade="minutos" min={1} max={240} valor={dados.expediente.intervaloForaMin} mudar={(intervaloForaMin) => mudarExp({ intervaloForaMin })} />
+                      </div>
+                    )}
+                  </div>
+                </SectionCard>
+                <SectionCard title="Conciliação diária">
+                  <div className="space-y-4">
+                    <Checkbox checked={dados.conciliacao.ativa} onChange={(ativa) => mudarCon({ ativa })}>Comparar o Winthor com o WMS todos os dias</Checkbox>
+                    {dados.conciliacao.ativa && (
+                      <>
+                        <div className="grid grid-cols-2 gap-3">
+                          <Hora rotulo="Horário" ajuda="Hora e minuto, de preferência de madrugada" valor={dados.conciliacao.horario} mudar={(horario) => mudarCon({ horario })} />
+                          <Intervalo rotulo="Documentos comparados" unidade="dias para trás" min={1} max={30} valor={dados.conciliacao.dias} mudar={(dias) => mudarCon({ dias })} />
+                        </div>
+                        <div>
+                          <Checkbox checked={dados.conciliacao.estoque} onChange={(estoque) => mudarCon({ estoque })}>Comparar também o estoque</Checkbox>
+                          <p className="mt-1 text-caption text-muted-foreground">Ligue depois da contagem inicial no WMS. Antes disso, quase tudo aparece como diferença.</p>
+                        </div>
+                      </>
+                    )}
                   </div>
                 </SectionCard>
                 <SectionCard title="Fuso da filial">
@@ -363,6 +402,7 @@ export function Assistente({ status, avisar, aoFechar, aoSalvar }: {
                     <Resumo rotulo="WMS" valor={dados.wms.ambiente === 'producao' ? 'Produção' : 'Homologação'} situacao={situacao.wms ?? { tom: 'warning', rotulo: 'Não testado' }} />
                     <Resumo rotulo="Modo" valor={dados.modo === 'normal' ? 'Enviar ao WMS' : 'Simulação, nada é enviado'} />
                     <Resumo rotulo="Envia" valor={dados.movimentos.ativo ? `Cadastros, pedidos e notas a partir de ${dados.movimentos.dataCorte.split('-').reverse().join('/') || 'data não informada'}` : 'Só cadastros'} />
+                    <Resumo rotulo="Conciliação" valor={dados.conciliacao.ativa ? `Todo dia às ${dados.conciliacao.horario}, ${dados.conciliacao.estoque ? 'documentos e estoque' : 'só documentos'}` : 'Desligada'} />
                   </dl>
                 </SectionCard>
                 {viewsRuins.length > 0 && <Quadro tom="warning" titulo="As views ainda precisam de ajuste" texto="Você pode salvar assim mesmo. A leitura que depende de uma view incompleta fica parada, com o motivo no painel, e começa sozinha quando a TI corrigir." />}
@@ -385,13 +425,14 @@ export function Assistente({ status, avisar, aoFechar, aoSalvar }: {
   );
 }
 
-function Campo({ rotulo, ajuda, className, children }: { rotulo: string; ajuda?: string; className?: string; children: (id: string) => React.ReactNode }) {
+function Campo({ rotulo, ajuda, alerta, className, children }: { rotulo: string; ajuda?: string; alerta?: string; className?: string; children: (id: string) => React.ReactNode }) {
   const id = useId();
   return (
     <div className={className}>
       <label htmlFor={id} className="mb-1 block text-body-sm font-medium text-foreground">{rotulo}</label>
       {children(id)}
       {ajuda && <p className="mt-1 text-caption text-muted-foreground">{ajuda}</p>}
+      {alerta && <p className="mt-1 text-caption text-warning">{alerta}</p>}
     </div>
   );
 }
@@ -446,17 +487,6 @@ function LinhaView({ v }: { v: SituacaoView }) {
   );
 }
 
-function Quadro({ tom, titulo, texto, children }: { tom: 'success' | 'warning' | 'danger'; titulo: string; texto: string; children?: React.ReactNode }) {
-  const cores = { success: 'border-success/25 bg-success/10', warning: 'border-warning/25 bg-warning/10', danger: 'border-danger/25 bg-danger/10' };
-  return (
-    <div role={tom === 'danger' ? 'alert' : 'status'} className={cn('rounded-lg border p-4', cores[tom])}>
-      <p className="text-body font-medium text-foreground">{titulo}</p>
-      <p className="selecionavel mt-1 whitespace-pre-line text-body-sm text-muted-foreground">{texto}</p>
-      {children && <div className="mt-2">{children}</div>}
-    </div>
-  );
-}
-
 function Escolhas<T extends string>({ nome, valor, mudar, opcoes }: { nome: string; valor: T; mudar: (v: T) => void; opcoes: [T, string, string][] }) {
   return (
     <div role="radiogroup" className="grid grid-cols-2 gap-3">
@@ -470,8 +500,16 @@ function Escolhas<T extends string>({ nome, valor, mudar, opcoes }: { nome: stri
   );
 }
 
+function Hora({ rotulo, ajuda, valor, mudar }: { rotulo: string; ajuda?: string; valor: string; mudar: (v: string) => void }) {
+  return (
+    <Campo rotulo={rotulo} ajuda={ajuda}>
+      {(id) => <Input id={id} className="h-9 tabular-nums" inputMode="numeric" maxLength={5} value={valor} onChange={(e) => mudar(e.target.value.replace(/[^\d:]/g, ''))} onBlur={(e) => mudar(normalizarHora(e.target.value))} />}
+    </Campo>
+  );
+}
+
 /** Aceita digitar livremente e corrige para o limite ao sair do campo. */
-function Intervalo({ rotulo, unidade, min, max, valor, mudar, desligado }: { rotulo: string; unidade: string; min: number; max: number; valor: number; mudar: (v: number) => void; desligado?: boolean }) {
+function Intervalo({ rotulo, unidade, min, max, valor, mudar, desligado, ultimaMs }: { ultimaMs?: number | null; rotulo: string; unidade: string; min: number; max: number; valor: number; mudar: (v: number) => void; desligado?: boolean }) {
   const [texto, setTexto] = useState(String(valor));
   useEffect(() => setTexto(String(valor)), [valor]);
   function sair() {
@@ -479,8 +517,13 @@ function Intervalo({ rotulo, unidade, min, max, valor, mudar, desligado }: { rot
     setTexto(String(v));
     mudar(v);
   }
+  // Sugere o dobro da última leitura, no próprio limite do campo.
+  const unidadeMs = unidade === 'minutos' ? 60_000 : 1_000;
+  const pesada = !desligado && lenta(ultimaMs, valor * unidadeMs);
+  const sugestao = Math.min(max, Math.ceil(((ultimaMs ?? 0) * 2) / unidadeMs / 5) * 5);
+  const demora = ultimaMs != null && !desligado ? `. A última levou ${duracao(ultimaMs)}` : '';
   return (
-    <Campo rotulo={rotulo} ajuda={`Em ${unidade}, de ${min} a ${max.toLocaleString('pt-BR')}`}>
+    <Campo rotulo={rotulo} ajuda={`Em ${unidade}, de ${min} a ${max.toLocaleString('pt-BR')}${demora}`} alerta={pesada ? `A leitura ocupa mais da metade do intervalo e pesa no banco. Use ${sugestao} ou mais.` : undefined}>
       {(id) => <Input id={id} className="h-9 tabular-nums" inputMode="numeric" disabled={desligado} value={texto} onChange={(e) => setTexto(e.target.value.replace(/\D/g, ''))} onBlur={sair} />}
     </Campo>
   );

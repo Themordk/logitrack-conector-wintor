@@ -1,7 +1,7 @@
 /** Confere, campo a campo, se as views do Winthor têm tudo o que o conector precisa. */
 import type { FonteDados } from './oracle/fonte.js';
 import { explicarErroOracle } from './oracle/erros.js';
-import { VIEWS, type DefinicaoView, type TipoCampo } from './oracle/views.js';
+import { VERSAO_VIEWS, VIEWS, type DefinicaoView, type TipoCampo } from './oracle/views.js';
 
 export interface CampoComProblema {
   nome: string;
@@ -31,6 +31,8 @@ export interface ConferenciaViews {
   views: SituacaoView[];
   /** Filial fixada dentro das views (null = não deu para ler). */
   filialDasViews: string | null;
+  /** Versão do script aplicado no banco (null = script anterior à versão 1.3 ou views feitas à mão). */
+  versao: { esperada: string; encontrada: string | null; antiga: boolean };
 }
 
 const NOME_TIPO: Record<TipoCampo, string> = { numero: 'número', data: 'data' };
@@ -100,14 +102,35 @@ export async function conferirViews(fonte: Fonte, esquema: string): Promise<Conf
   }
 
   let filialDasViews: string | null = null;
+  let encontrada: string | null = null;
   try {
-    const [t] = await fonte.consultar<{ TEXT: unknown }>(`SELECT text FROM all_views WHERE owner = :dono AND view_name = 'WMS_CLT_PEDIDOS'`, { dono: esquema });
-    filialDasViews = filialNoTexto(String(t?.TEXT ?? ''));
+    const [v] = await fonte.consultar(`SELECT VERSAO, FILIAL FROM ${esquema}.WMS_CLT_VERSAO`, {}, 1);
+    encontrada = v?.VERSAO ? String(v.VERSAO) : null;
+    filialDasViews = v?.FILIAL ? String(v.FILIAL) : null;
+  } catch {
+    // script anterior: não tem a view de versão
+  }
+  const versao = { esperada: VERSAO_VIEWS, encontrada, antiga: encontrada === null || versaoMenor(encontrada, VERSAO_VIEWS) };
+  if (filialDasViews === null) try {
+    const textos = await fonte.consultar<{ TEXT: unknown }>(`SELECT text FROM all_views WHERE owner = :dono AND view_name IN ('WMS_CLT_PEDIDOS', 'WMS_CLT_PEDIDOS_TODOS')`, { dono: esquema });
+    filialDasViews = filialNoTexto(textos.map((t) => String(t.TEXT ?? '')).join('\n'));
   } catch {
     // sem acesso ao texto: a tela não compara
   }
-  return { pronta: views.every((v) => v.situacao === 'ok'), views, filialDasViews };
+  return { pronta: views.every((v) => v.situacao === 'ok'), views, filialDasViews, versao };
 }
+
+/** '1.9' < '1.10'. */
+export function versaoMenor(a: string, b: string): boolean {
+  const [x, y] = [a, b].map((v) => v.split('.').map(Number));
+  for (let i = 0; i < Math.max(x!.length, y!.length); i++) if ((x![i] ?? 0) !== (y![i] ?? 0)) return (x![i] ?? 0) < (y![i] ?? 0);
+  return false;
+}
+
+/** Aviso quando os campos estão completos e o script aplicado é antigo. */
+export const textoVersao = (v: ConferenciaViews['versao']): string => (v.antiga
+  ? `${v.encontrada ? `As views são da versão ${v.encontrada}` : 'As views não informam a versão'} e este conector pede a ${v.esperada}. Peça para aplicar os scripts 02 e 04 de novo.`
+  : `Versão ${v.encontrada}`);
 
 const conferidas = new WeakMap<object, Map<string, number>>();
 const VALIDADE_MS = 10 * 60_000;
@@ -140,6 +163,7 @@ export function relatorioViews(c: ConferenciaViews, v: { esquema: string; filial
     '',
     ruins.length ? `Situação: ${ruins.length} de ${c.views.length} views precisam de ajuste.` : `Situação: as ${c.views.length} views estão completas.`,
   ];
+  if (c.versao.antiga) l.push('', textoVersao(c.versao));
   if (c.filialDasViews && v.filial && c.filialDasViews !== v.filial) l.push('', `ATENÇÃO: as views foram criadas para a filial ${c.filialDasViews}, e a filial escolhida é a ${v.filial}. Crie as views de novo com o script da filial certa.`);
   for (const x of ruins) {
     l.push('', `${x.nome} (${x.titulo})`);

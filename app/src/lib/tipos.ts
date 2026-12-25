@@ -13,6 +13,8 @@ export interface Rotina {
   nome: string;
   titulo: string;
   intervaloMs: number;
+  /** HH:MM: roda uma vez por dia, e não a cada intervalo. */
+  horario: string | null;
   pausada: boolean;
   rodando: boolean;
   ultimaEm: number | null;
@@ -37,6 +39,8 @@ export interface StatusConector {
   fila?: { aguardando: number; emQuarentena: number; pendencias: number; conferenciasPendentes: number; notasEmObservacao: number; maisAntigaMs: number | null };
   hoje?: { enviados: number; conferidos: number; documentos: number; documentosConferidos: number; ultimoEnvioEm: number | null };
   rotinas?: Rotina[];
+  /** Diferenças da última conciliação. */
+  diferencas?: number;
   ultimaCopiaEm?: number | null;
   fuso?: { fuso: string; sistema: string; igual: boolean };
 }
@@ -51,22 +55,44 @@ export interface StatusGeral {
   computador: string;
 }
 
-export interface Pendencia {
+export type Tom = 'success' | 'warning' | 'danger' | 'info' | 'neutral';
+
+export interface ItemPendente {
   entidade: string;
   chave: string;
+  numero: string | null;
   codigo: string;
-  mensagem: string;
-  criado_em: number;
+  motivo: string;
+  desde: number;
 }
 
-export interface Recusado {
-  id: number;
+/** Pendências com o mesmo motivo (winthor/orientacoes.ts diz quem resolve e o que fazer). */
+export interface GrupoPendencias {
+  codigo: string;
+  tipo: 'documento' | 'cadastro';
+  titulo: string;
+  quem: string;
+  fazer: string;
+  acao: 'tentar' | 'resolver' | null;
+  total: number;
+  itens: ItemPendente[];
+}
+
+export type GrupoSituacao = 'atencao' | 'andamento' | 'conferido' | 'cancelado';
+
+export interface Documento {
   entidade: string;
   chave: string;
-  erro_codigo: string | null;
-  erro_mensagem: string | null;
-  responsavel: string;
-  atualizado_em: number;
+  numero: string | null;
+  parceiro: string | null;
+  itens: number | null;
+  situacao: { grupo: GrupoSituacao; rotulo: string; tom: Tom };
+  atualizadoEm: number;
+}
+
+export interface DetalheDocumento extends Documento {
+  eventos: { em: number; titulo: string; detalhe?: string; tom: Tom }[];
+  itensDetalhe: { produto: string; linha: string | null; quantidade: number }[];
 }
 
 export interface RespostaAcao {
@@ -77,6 +103,42 @@ export interface RespostaAcao {
 }
 
 export interface RespostaPendencias extends RespostaAcao {
-  pendencias?: Pendencia[];
-  quarentena?: Recusado[];
+  grupos?: GrupoPendencias[];
+  total?: number;
+}
+
+export interface RespostaDocumentos extends RespostaAcao {
+  documentos?: Documento[];
+  total?: number;
+  cortado?: boolean;
+}
+
+export interface ItemDiagnostico { grupo: string; item: string; situacao: 'OK' | 'AVISO' | 'FALHA'; detalhe: string; ms?: number }
+export interface RespostaDiagnostico extends RespostaAcao { itens?: ItemDiagnostico[] }
+export interface RespostaAcoes extends RespostaAcao { acoes?: { em: number; usuario: string; titulo: string; detalhes: string[] }[] }
+
+export interface ResumoConciliacao { em: number; desde: number | null; conferidos: number; aCaminho: number; diferencas: number }
+
+export interface GrupoConciliacao {
+  codigo: string;
+  titulo: string;
+  quem: string;
+  fazer: string;
+  total: number;
+  itens: { entidade: string; chave: string; numero: string | null; detalhe: string; noErp: number | null; noWms: number | null; desde: number; conhecido: boolean }[];
+}
+
+export interface RespostaConciliacao extends RespostaAcao {
+  simulacao?: boolean;
+  ligada?: boolean;
+  tipos?: ('documentos' | 'estoque')[];
+  horario?: string;
+  documentos?: ResumoConciliacao | null;
+  estoque?: ResumoConciliacao | null;
+  grupos?: GrupoConciliacao[];
+}
+
+export interface RespostaDetalhe extends RespostaAcao {
+  documento?: DetalheDocumento;
+  pendencias?: GrupoPendencias[];
 }

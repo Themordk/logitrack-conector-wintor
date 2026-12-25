@@ -13,7 +13,7 @@ import {
   type DadosOracle, type Pedido,
 } from '../programa/assistente.js';
 import { hospedar, type Hospedeiro } from '../programa/hospedeiro.js';
-import { conferirViews, exigirViews, filialNoTexto, relatorioViews } from '../winthor/conferencia-views.js';
+import { conferirViews, exigirViews, filialNoTexto, relatorioViews, versaoMenor } from '../winthor/conferencia-views.js';
 import type { FonteDados } from '../winthor/oracle/fonte.js';
 import { lerScript, preencherScript } from '../winthor/sql.js';
 import { GatewayFalso } from './gateway-falso.js';
@@ -22,11 +22,12 @@ import { colunasDasViews, WinthorFalso } from './winthor-falso.js';
 const temp = () => mkdtempSync(join(tmpdir(), 'assistente-'));
 const oracle = (extra: Partial<DadosOracle> = {}): DadosOracle => ({ servidor: 'srv-erp', porta: 1521, servico: 'WINT', usuario: 'LOGITRACK_CONECTOR', senha: 'segredo-oracle', modoThick: false, libDir: '', ...extra });
 
-function banco(op: { sem?: string[]; tipos?: Record<string, string>; quebrada?: string; filial?: string } = {}): FonteDados {
+function banco(op: { versao?: string; sem?: string[]; tipos?: Record<string, string>; quebrada?: string; filial?: string } = {}): FonteDados {
   const w = new WinthorFalso();
   return Object.assign(w, {
     async consultar(sql: string) {
       if (/all_tab_columns/.test(sql)) return colunasDasViews(op.sem, op.tipos);
+      if (/WMS_CLT_VERSAO/.test(sql)) return op.versao ? [{ VERSAO: op.versao, FILIAL: '8' }] : [];
       if (/SELECT text FROM all_views/.test(sql)) return [{ TEXT: `select 1 from ERP.PCPEDC c where c.codfilial = '${op.filial ?? '3'}'` }];
       if (/FROM all_tables/.test(sql)) return [{ OWNER: 'ERP', VIEWS: 1 }, { OWNER: 'ERP_COPIA', VIEWS: 0 }];
       if (/ERP\.PCFILIAL/.test(sql)) return [{ CODIGO: '1', NOME: 'MATRIZ' }, { CODIGO: '99', NOME: 'TODAS' }];
@@ -42,9 +43,22 @@ function banco(op: { sem?: string[]; tipos?: Record<string, string>; quebrada?: 
 test('views completas: tudo pronto, e a filial é lida de dentro da view', async () => {
   const c = await conferirViews(banco(), 'ERP');
   assert.equal(c.pronta, true);
-  assert.equal(c.views.length, 11);
+  assert.equal(c.views.length, 14);
   assert.equal(c.filialDasViews, '3');
-  assert.match(relatorioViews(c, { esquema: 'ERP', filial: '3', usuario: 'U', servidor: 's' }), /as 11 views estão completas/);
+  assert.match(relatorioViews(c, { esquema: 'ERP', filial: '3', usuario: 'U', servidor: 's' }), /as 14 views estão completas/);
+});
+
+test('versão das views: script antigo ou sem versão avisa, e a filial vem da própria view', async () => {
+  const v = async (versao?: string) => conferirViews(banco({ versao }), 'ERP');
+  const nova = await v('1.3');
+  assert.deepEqual([nova.versao.antiga, nova.filialDasViews], [false, '8']);
+  assert.equal((await v('1.10')).versao.antiga, false, 'mais nova serve');
+  const antiga = await v('1.2');
+  assert.deepEqual([antiga.pronta, antiga.versao.antiga], [true, true], 'com os campos completos, só avisa');
+  assert.match(relatorioViews(antiga, { esquema: 'ERP', filial: '8', usuario: 'U', servidor: 's' }), /versão 1\.2 e este conector pede a 1\.3/);
+  assert.deepEqual([(await v()).versao.encontrada, (await v()).versao.antiga], [null, true]);
+  assert.deepEqual([versaoMenor('1.9', '1.10'), versaoMenor('2.0', '1.10'), versaoMenor('1.3', '1.3')], [true, false, false]);
+  assert.match(lerScript('02_views_wms_clt.sql'), /versão 1\.3[\s\S]*SELECT '1\.3' +AS versao/, 'cabeçalho, view e conector na mesma versão');
 });
 
 test('views com problema: diz qual view falta, qual campo falta, o que ele traz e o tipo errado', async () => {
@@ -63,7 +77,7 @@ test('views com problema: diz qual view falta, qual campo falta, o que ele traz 
   assert.match(v('PEDIDOS').campos[2]!.para, /itens/);
 
   const r = relatorioViews(c, { esquema: 'ERP', filial: '4', usuario: 'LOGITRACK_CONECTOR', servidor: 'srv-erp' });
-  for (const esperado of [/3 de 11 views precisam de ajuste/, /WMS_CLT_NFENT_ITEM/, /Falta o campo QTD_ITENS/, /DATA_EMISSAO é VARCHAR2 e deveria ser data/, /filial 3, e a filial escolhida é a 4/, /02_views_wms_clt\.sql/, /NCM/]) assert.match(r, esperado);
+  for (const esperado of [/3 de 14 views precisam de ajuste/, /WMS_CLT_NFENT_ITEM/, /Falta o campo QTD_ITENS/, /DATA_EMISSAO é VARCHAR2 e deveria ser data/, /filial 3, e a filial escolhida é a 4/, /02_views_wms_clt\.sql/, /NCM/]) assert.match(r, esperado);
 });
 
 test('todo campo exigido existe no script que cria as views', async () => {
@@ -74,7 +88,7 @@ test('todo campo exigido existe no script que cria as views', async () => {
     const fim = sql.indexOf('CREATE OR REPLACE', i + 10);
     assert.match(sql.slice(i, fim < 0 ? undefined : fim), new RegExp(`\\b${x.COLUMN_NAME}\\b`), `${x.TABLE_NAME}.${x.COLUMN_NAME}`);
   }
-  assert.equal(filialNoTexto(sql.slice(sql.search(/VIEW\s+ERP\.WMS_CLT_PEDIDOS\b(?!_)/), sql.search(/VIEW\s+ERP\.WMS_CLT_PEDIDOS_ITEM/))), '7');
+  assert.equal(filialNoTexto(sql.slice(sql.search(/VIEW\s+ERP\.WMS_CLT_PEDIDOS_TODOS\b/), sql.search(/VIEW\s+ERP\.WMS_CLT_PEDIDOS_ITEM/))), '7');
 });
 
 test('leitura com view incompleta não acontece: a rotina para e diz o que falta', async () => {
@@ -175,7 +189,7 @@ test('o teste roda num processo separado, com a senha pela entrada padrão', asy
 const dadosTela = (url: string, extra: Record<string, unknown> = {}) => ({
   oracle: { ...oracle(), connectString: 'srv-erp:1521/WINT', schema: 'erp', filial: '3' },
   wms: { ambiente: 'homologacao', urlBase: url, chave: '', proxy: '' },
-  modo: 'simulacao', fuso: 'America/Fortaleza', movimentos: { ativo: false, dataCorte: '', intervaloPedidosSeg: 60, intervaloSituacaoSeg: 120, intervaloNfSeg: 120 }, cadastros: { intervaloMin: 15 },
+  modo: 'simulacao', fuso: 'America/Fortaleza', movimentos: { ativo: false, dataCorte: '', intervaloPedidosSeg: 60, intervaloSituacaoSeg: 120, intervaloNfSeg: 120 }, cadastros: { intervaloMin: 15 }, expediente: { ativo: false, inicio: '06:00', fim: '20:00', intervaloForaMin: 15 }, conciliacao: { ativa: true, horario: '02:30', dias: 5, estoque: false },
   ...extra,
 });
 
@@ -185,6 +199,7 @@ test('juntar configuração: preserva o que a tela não mostra e separa a fila q
   assert.equal(igual.api.timeoutMs, 9000);
   assert.equal(igual.api.proxy, 'http://u:s@proxy:3128', 'proxy com senha continua como estava');
   assert.equal(igual.movimentos.janelaNfDias, 9);
+  assert.deepEqual(igual.conciliacao, { ativa: true, horario: '02:30', dias: 5, estoque: false });
   assert.equal(igual.fila.arquivo, 'dados/fila.db');
   assert.equal(igual.oracle.schema, 'ERP');
   const outro = juntarConfiguracao(atual, dadosTela('https://b.test/gw'));
@@ -260,6 +275,19 @@ test('enviar de verdade exige a chave; com ela, a configuração antiga fica gua
   assert.ok(existsSync(join(pasta, 'config', 'conector.json.anterior')));
   // Salvar de novo sem digitar nada mantém senha e chave.
   assert.equal((await salvar(dadosTela(gw.url, { modo: 'normal', oracle: { ...dadosTela(gw.url).oracle, senha: '' } }))).ok, true);
+}));
+
+test('mudar intervalos: vale na hora, com quem mudou, o valor antigo e o novo, e nunca a senha', () => comServico(async ({ h, gw, chamar }) => {
+  const salvar = async (d: unknown) => chamar('POST', '/configuracao/aplicar', { id: (await chamar('POST', '/configuracao/preparar', { dados: d })).id, usuario: 'carlos.ti' }, true);
+  await salvar(dadosTela(gw.url));
+  await ate(() => h.status().fase === 'rodando');
+  await salvar(dadosTela(gw.url, { cadastros: { intervaloMin: 30 }, oracle: { ...dadosTela(gw.url).oracle, senha: 'outra-senha' }, expediente: { ativo: true, inicio: '07:00', fim: '19:00', intervaloForaMin: 60 } }));
+  await ate(() => h.conector()?.cfg.cadastros.intervaloMin === 30);
+  assert.equal(h.conector()!.rotinas().find((r) => r.nome === 'cadastros')!.intervaloMs, 30 * 60_000);
+  const { acoes } = await chamar('GET', '/acoes');
+  assert.deepEqual([acoes[0].usuario, acoes[0].titulo], ['carlos.ti', 'Alterou a configuração']);
+  for (const d of ['Intervalo dos cadastros: de 15 min para 30 min', 'Ler menos fora do horário de trabalho: de não para sim', 'Início do horário de trabalho: de 06:00 para 07:00', 'Senha do banco: alterada']) assert.ok(acoes[0].detalhes.includes(d), `${d} em ${JSON.stringify(acoes[0].detalhes)}`);
+  assert.ok(!JSON.stringify(acoes).includes('outra-senha'));
 }));
 
 test('a senha guardada não vai para outro servidor, usuário ou endereço', () => comServico(async ({ gw, pedidos, chamar }) => {

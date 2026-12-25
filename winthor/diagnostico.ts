@@ -13,7 +13,7 @@ import { Fila } from '../motor/fila/fila.js';
 import { situacaoFuso } from '../motor/fuso.js';
 import { loggerSilencioso } from '../motor/log.js';
 import { FonteOracle, type FonteDados } from './oracle/fonte.js';
-import { conferirViews } from './conferencia-views.js';
+import { conferirViews, textoVersao } from './conferencia-views.js';
 import { explicarErroOracle } from './oracle/erros.js';
 
 export type Situacao = 'OK' | 'AVISO' | 'FALHA';
@@ -156,6 +156,7 @@ export async function executarDiagnostico(cfg: ConfigConector, dep: Dependencias
           add('Views', v.nome, v.situacao !== 'ok' ? 'FALHA' : lenta || v.extrasFaltando.length ? 'AVISO' : 'OK',
             v.mensagem + dica + (v.extrasFaltando.length ? ` Sem uso hoje e ausentes: ${v.extrasFaltando.join(', ')}.` : ''), v.ms);
         }
+        add('Views', 'Versão das views', c.versao.antiga ? 'AVISO' : 'OK', textoVersao(c.versao));
         if (c.filialDasViews && c.filialDasViews !== cfg.oracle.filial) {
           add('Views', 'Filial das views', 'FALHA', `As views foram criadas para a filial ${c.filialDasViews}, e a configuração usa a ${cfg.oracle.filial}.`);
         }
@@ -179,7 +180,7 @@ export async function executarDiagnostico(cfg: ConfigConector, dep: Dependencias
     if (!m.ativo) {
       add('Movimentos', 'Pedidos, requisições e NF de entrada', 'OK', 'Desligados ("movimentos.ativo": false): só cadastros são enviados.');
     } else {
-      const partes = [m.pedidos ? 'pedidos' : null, m.requisicoes ? 'requisições' : null, m.nfEntrada ? 'NF de entrada' : null].filter(Boolean).join(', ');
+      const partes = [m.pedidos ? 'pedidos' : null, m.requisicoes ? 'requisições' : null, m.nfEntrada ? 'NF de entrada' : null, m.pedidos && m.notaSaida ? 'notas de saída' : null].filter(Boolean).join(', ');
       add('Movimentos', 'Pedidos, requisições e NF de entrada', 'OK', `Ligados desde ${m.dataCorte}: ${partes}.`);
       add('Movimentos', 'Marcação do pedido no Winthor', m.marcarPedidos ? 'OK' : 'AVISO', m.marcarPedidos
         ? (cfg.modo === 'simulacao' ? 'Modo simulação: nenhum pedido é marcado.' : 'Só depois de conferir o pedido no WMS e no Winthor.')

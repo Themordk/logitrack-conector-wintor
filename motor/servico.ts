@@ -27,6 +27,8 @@ export interface Tarefa<F extends FonteErp = FonteErp> {
   /** Nome para a tela. */
   titulo?: string;
   intervaloMs: number;
+  /** HH:MM: roda uma vez por dia neste horário (fuso da filial), e não a cada intervalo. */
+  horario?: string;
   executar(ctx: ContextoTarefa<F>): Promise<void>;
 }
 
@@ -40,12 +42,17 @@ export interface ContextoTarefa<F extends FonteErp = FonteErp> {
    * novo). Com `atrasoMs`, agenda para daqui a pouco.
    */
   anteciparTarefa(nome: string, atrasoMs?: number): void;
+  /** Para consultar o WMS (só leitura; o envio é da fila). */
+  transporte: Transporte;
+  /** O serviço está parando: rotina demorada deve sair. */
+  parando(): boolean;
 }
 
 export interface SituacaoRotina {
   nome: string;
   titulo: string;
   intervaloMs: number;
+  horario: string | null;
   pausada: boolean;
   rodando: boolean;
   ultimaEm: number | null;
@@ -102,6 +109,7 @@ export interface OpcoesMontagem<F extends FonteErp = FonteErp> {
   /** Traduz o erro do banco para uma orientação. */
   explicarErro?: (mensagem: string) => string;
   intervaloReconexaoOracleMs?: number;
+  intervaloHorariosMs?: number;
 }
 
 /** Mensagens do driver quando o banco (e não a consulta) é o problema. */
@@ -109,6 +117,16 @@ const ERRO_DE_CONEXAO = /ORA-(01033|01034|01089|03113|03114|03135|12\d{3})|NJS-(
 
 const META_PAUSADAS = 'rotinas_pausadas';
 const META_COPIA = 'ultima_copia';
+const metaUltima = (rotina: string) => `ultima_vez_${rotina}`;
+const metaDiaria = (rotina: string) => `ultimo_dia_${rotina}`;
+const horaDe = (d: Date) => `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+/** Aceita horário que passa da meia-noite (ex.: 20:00 às 05:00). */
+export function dentroDoExpediente(e: ConfigConector['expediente'], agora: Date): boolean {
+  if (!e.ativo) return true;
+  const h = horaDe(agora);
+  return e.inicio < e.fim ? h >= e.inicio && h < e.fim : h >= e.inicio || h < e.fim;
+}
+const diaDe = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 
 /** Abre a fila cifrada deste computador (recupera da cópia se estiver estragada). */
 export function abrirFilaCifrada(cfg: ConfigConector, log: Logger): AberturaFila {
@@ -171,7 +189,7 @@ export function montarConector<F extends FonteErp>(cfg: ConfigConector, op: Opco
       erroOracle = null;
       oracleDesde = Date.now();
       // Não espera o próximo intervalo para a primeira leitura.
-      for (const r of rotinas.values()) setImmediate(() => disparar(r));
+      for (const r of rotinas.values()) if (!r.horario) setImmediate(() => disparar(r));
     } catch (e) {
       const mensagem = explicar((e as Error).message);
       if (erroOracle === null) oracleDesde = Date.now();
@@ -183,11 +201,17 @@ export function montarConector<F extends FonteErp>(cfg: ConfigConector, op: Opco
 
   // ---------------------------------------------------------------- rotinas
 
+  const ultimaDe = (t: Tarefa<F>) => {
+    const em = t.horario ? Number(fila.lerMeta(metaUltima(t.nome)) ?? 0) || null : null;
+    return { ultimaEm: em, ultimaOkEm: em };
+  };
   type Rotina = SituacaoRotina & { tarefa: Tarefa<F> };
   const pausadas = new Set<string>(JSON.parse(fila.lerMeta(META_PAUSADAS) ?? '[]') as string[]);
   const rotinas = new Map<string, Rotina>((op.tarefas ?? []).map((t) => [t.nome, {
-    nome: t.nome, titulo: t.titulo ?? t.nome, intervaloMs: t.intervaloMs, pausada: pausadas.has(t.nome),
-    rodando: false, ultimaEm: null, ultimaDuracaoMs: null, ultimaOkEm: null, erro: null, tarefa: t,
+    nome: t.nome, titulo: t.titulo ?? t.nome, intervaloMs: t.intervaloMs, horario: t.horario ?? null, pausada: pausadas.has(t.nome),
+    rodando: false, ultimaDuracaoMs: null, erro: null, tarefa: t,
+    // Rotina de uma vez por dia: reiniciar o serviço não apaga da tela quando ela rodou.
+    ...ultimaDe(t),
   }]));
 
   const disparar = (r: Rotina, manual = false): 'ok' | 'sem_oracle' | 'rodando' => {
@@ -199,10 +223,13 @@ export function montarConector<F extends FonteErp>(cfg: ConfigConector, op: Opco
     const inicio = Date.now();
     const fonte = oracle;
     const p = Promise.resolve()
-      .then(() => r.tarefa.executar({ fila, oracle: fonte, log, cfg, anteciparTarefa }))
+      .then(() => r.tarefa.executar({ fila, oracle: fonte, log, cfg, anteciparTarefa, transporte, parando: () => parado }))
       .then(() => {
         r.erro = null;
         r.ultimaOkEm = Date.now();
+        if (r.horario) fila.gravarMeta(metaUltima(r.nome), String(inicio));
+        // Rodada à mão antes do horário não substitui a do dia.
+        if (r.horario && horaDe(new Date(inicio)) >= r.horario) fila.gravarMeta(metaDiaria(r.nome), diaDe(new Date(inicio)));
         if (erroOracle !== null) {
           erroOracle = null;
           oracleDesde = Date.now();
@@ -245,6 +272,29 @@ export function montarConector<F extends FonteErp>(cfg: ConfigConector, op: Opco
     ultimaAntecipacao.set(nome, agora);
     log.info('tarefa.antecipada', { tarefa: nome });
     setImmediate(() => disparar(r));
+  };
+
+  /**
+   * Rotinas com horário: uma vez por dia. Computador desligado na hora: roda quando voltar, no
+   * mesmo dia. Falhou: tenta de novo meia hora depois.
+   */
+  const conferirHorarios = () => {
+    const agora = new Date();
+    const hoje = diaDe(agora);
+    const hora = horaDe(agora);
+    for (const r of rotinas.values()) {
+      if (!r.horario) continue;
+      const ultimo = fila.lerMeta(metaDiaria(r.nome));
+      // Primeira vez neste computador: começa no próximo horário, e não no meio do expediente.
+      if (ultimo === null) fila.gravarMeta(metaDiaria(r.nome), hora >= r.horario ? hoje : diaDe(new Date(agora.getTime() - 86_400_000)));
+      else if (ultimo !== hoje && hora >= r.horario && !(r.erro && r.ultimaEm && Date.now() - r.ultimaEm < 30 * 60_000)) disparar(r);
+    }
+  };
+
+  /** Fora do horário de trabalho, a rotina só roda depois do intervalo maior. */
+  const noIntervalo = (r: Rotina) => {
+    if (!dentroDoExpediente(cfg.expediente, new Date()) && r.ultimaEm !== null && Date.now() - r.ultimaEm < cfg.expediente.intervaloForaMin * 60_000) return;
+    disparar(r);
   };
 
   // ---------------------------------------------------------------- manutenção
@@ -292,7 +342,7 @@ export function montarConector<F extends FonteErp>(cfg: ConfigConector, op: Opco
       else pausadas.delete(nome);
       fila.gravarMeta(META_PAUSADAS, JSON.stringify([...pausadas]));
       log.warn(pausar ? 'tarefa.pausada' : 'tarefa.retomada', { tarefa: nome });
-      if (!pausar) disparar(r);
+      if (!pausar && !r.horario) disparar(r);
       return true;
     },
     copiarFila: copiar,
@@ -300,7 +350,9 @@ export function montarConector<F extends FonteErp>(cfg: ConfigConector, op: Opco
       manutencao();
       timers.push(setInterval(manutencao, 3_600_000));
       despachante.iniciar();
-      for (const r of rotinas.values()) timers.push(setInterval(() => disparar(r), r.intervaloMs));
+      for (const r of rotinas.values()) if (!r.horario) timers.push(setInterval(() => noIntervalo(r), r.intervaloMs));
+      conferirHorarios();
+      timers.push(setInterval(conferirHorarios, op.intervaloHorariosMs ?? 30_000));
       if (op.usarOracle !== false) void conectarOracle();
       log.info('servico.iniciado', { versao: VERSAO_CONECTOR, ambiente: cfg.ambiente, modo: cfg.modo, fuso: cfg.fuso, tarefas: [...rotinas.keys()] });
     },

@@ -88,7 +88,7 @@ const pendencias = (codigo?: string) => fila.listarPendencias({ codigo }).map((p
 
 // ------------------------------------------------------------------ mapeamento
 
-test('mapeamento: pedido soma produto repetido, leva carga/placa na observação; requisição vai para a filial', () => {
+test('mapeamento: pedido sem número de linha soma produto repetido, leva carga/placa na observação; requisição vai para a filial', () => {
   const ped = mapearPedido(
     { ORIGEM: 'PED', NUMERO: 9, CODIGO_ERP: 'WTH-PED-9', NUMERO_PEDIDO: 9, PARCEIRO_CODIGO_ERP: 'WTH-CLI-1', TIPO_SAIDA_CODIGO_ERP: 'WTH-TS-VENDA',
       DATA_EMISSAO: new Date('2027-02-10T13:00:00Z'), VALOR_PEDIDO: 30, ROTA_CODIGO_ERP: 'WTH-ROTA-2', NUMCAR: 77, PLACA: 'ABC1D23', VEICULO: 'TRUCK', VENDEDOR: 'ANA', PRIORIDADE_WINTHOR: 1 },
@@ -135,7 +135,10 @@ test('pedido: vai ao WMS, é conferido lendo de volta e só então é marcado no
   await ciclo();
 
   assert.equal(doc('WTH-PED-100')?.status, 0);
-  assert.deepEqual(doc('WTH-PED-100')?.itens, [{ codigo_erp_produto: 'WTH-PROD-1', quantidade: 3 }, { codigo_erp_produto: 'WTH-PROD-2', quantidade: 2 + 1 }]);
+  assert.deepEqual(doc('WTH-PED-100')?.itens, [
+    { codigo_erp_produto: 'WTH-PROD-1', codigo_erp: '1-1', quantidade: 2 }, { codigo_erp_produto: 'WTH-PROD-2', codigo_erp: '2-2', quantidade: 3 },
+    { codigo_erp_produto: 'WTH-PROD-1', codigo_erp: '1-3', quantidade: 1 },
+  ]);
   const gets = gw.chamadas.filter((c) => c.metodo === 'GET' && c.caminho.includes('/movements/documentos-saida/'));
   assert.deepEqual(gets.map((g) => g.caminho), ['/movements/documentos-saida/WTH-PED-100', '/movements/documentos-saida/WTH-REQ-7'], 'todo documento é lido de volta no WMS');
   assert.equal(winthor.pedidos.get('PED:100')!.localizacao, 'WMS');
@@ -290,26 +293,260 @@ test('pedido recusado pelo WMS (produto inativo, gravação atômica): quarenten
 
 // ------------------------------------------------------------------ depois do aceite
 
-test('alteração no Winthor depois do aceite: não reenvia como novo; pendência com as diferenças; some se voltar ao original', async () => {
+test('alteração com a troca automática desligada: não reenvia; pendência com as diferenças; some se voltar ao original', async () => {
+  const c = config({}, { reenviarAlterados: false });
   const r = winthor.pedido({ origem: 'REQ', numero: 8, itens: [{ codprod: 1, qt: 2 }] });
-  await ciclo();
-  await acompanharPedidos(ctx());
+  await ciclo(c);
+  await acompanharPedidos(ctx(c));
   assert.deepEqual(pendencias(), []);
   const posts = gw.posts().length;
 
   r.itens[0]!.qt = 5;
-  await lerPedidos(ctx());
-  await acompanharPedidos(ctx());
-  await despachante().processarAteOcioso();
+  await lerPedidos(ctx(c));
+  await acompanharPedidos(ctx(c));
+  await despachante(c).processarAteOcioso();
   assert.equal(gw.posts().length, posts, 'não reenviou (o WMS responderia already_exists sem aplicar)');
   const p = fila.listarPendencias()[0]!;
   assert.equal(p.codigo, 'DOCUMENTO_ALTERADO_APOS_ENVIO');
   assert.match(p.mensagem, /WTH-PROD-1: WMS 2, Winthor 5/);
 
   r.itens[0]!.qt = 2;
+  await lerPedidos(ctx(c));
+  await acompanharPedidos(ctx(c));
+  assert.deepEqual(pendencias(), []);
+});
+
+// ------------------------------------------------------------------ pedido alterado: cancela e reenvia
+
+/** Um giro completo do serviço: novos, situação e envio. */
+async function giro() {
   await lerPedidos(ctx());
   await acompanharPedidos(ctx());
+  await despachante().processarAteOcioso();
+}
+const cancelamentos = (codigo: string) => gw.posts().filter((x) => x.caminho.endsWith(`${codigo}/cancel`)).length;
+const doWms = (codigo: string) => doc(codigo)!.itens.map((i) => [i.codigo_erp, i.quantidade]);
+
+test('pedido já marcado e alterado no Winthor: cancela no WMS, envia a versão nova e continua marcado', async () => {
+  const p = winthor.pedido({ numero: 50, itens: [{ codprod: 1, qt: 10 }, { codprod: 2, qt: 3 }] });
+  await giro();
+  await giro();
+  assert.equal(p.localizacao, 'WMS');
+  const antigo = doc('WTH-PED-50')!;
+
+  p.itens[0]!.qt = 7;
+  p.itens.push({ codprod: 3, qt: 1 });
+  await giro();
+  assert.equal(antigo.status, 9, 'a versão antiga foi cancelada');
+  assert.equal(cancelamentos('WTH-PED-50'), 1);
+  await giro();
+  assert.notEqual(doc('WTH-PED-50')!.id, antigo.id);
+  assert.equal(doc('WTH-PED-50')!.status, 0);
+  assert.deepEqual(doWms('WTH-PED-50'), [['1-1', 7], ['2-2', 3], ['3-3', 1]]);
+  assert.equal(p.localizacao, 'WMS');
+  assert.ok(fila.ultimaMensagem('documento_saida', 'WTH-PED-50')!.conferido_em, 'a versão nova também é lida de volta');
   assert.deepEqual(pendencias(), []);
+
+  // Parado depois disso, e uma segunda alteração funciona igual.
+  const posts = gw.posts().length;
+  for (let i = 0; i < 3; i++) await giro();
+  assert.equal(gw.posts().length, posts);
+  p.itens[2]!.qt = 4;
+  for (let i = 0; i < 3; i++) await giro();
+  assert.deepEqual(doWms('WTH-PED-50'), [['1-1', 7], ['2-2', 3], ['3-3', 4]]);
+  assert.equal(cancelamentos('WTH-PED-50'), 2);
+});
+
+test('pedido alterado antes da marcação: troca a versão e só marca a nova', async () => {
+  const p = winthor.pedido({ numero: 51, itens: [{ codprod: 1, qt: 10 }] });
+  await lerPedidos(ctx());
+  p.itens[0]!.qt = 6; // muda entre a leitura e a marcação
+  await despachante().processarAteOcioso();
+  assert.equal(p.localizacao, null);
+  assert.deepEqual(pendencias(), ['WTH-PED-51:PEDIDO_NAO_MARCADO']);
+  for (let i = 0; i < 3; i++) await giro();
+  assert.deepEqual(doWms('WTH-PED-51'), [['1-1', 6]]);
+  assert.equal(p.localizacao, 'WMS');
+  assert.deepEqual(pendencias(), []);
+  assert.equal(fila.resumo().posBloqueados, 0);
+});
+
+test('troca de cliente ou rota refaz o pedido; observação e vendedor, não', async () => {
+  winthor.ocupado = true; // não marca: o cabeçalho continua sendo lido
+  const p = winthor.pedido({ numero: 52, itens: [{ codprod: 1, qt: 1 }] });
+  await giro();
+  p.numcar = 900; // carga e placa vão na observação
+  await giro();
+  assert.equal(cancelamentos('WTH-PED-52'), 0);
+  p.rota = null;
+  await giro();
+  assert.equal(cancelamentos('WTH-PED-52'), 1);
+  await giro();
+  assert.equal(doc('WTH-PED-52')!.status, 0, 'refeito');
+  await giro();
+  assert.equal(cancelamentos('WTH-PED-52'), 1);
+});
+
+test('WMS não deixa cancelar (conferência começou): pendência com as diferenças, nova tentativa em 30 min, e troca quando deixar', async () => {
+  const p = winthor.pedido({ numero: 53, itens: [{ codprod: 1, qt: 10 }] });
+  await giro();
+  await giro();
+  const recusa = { status: 422, corpo: { success: false, data: { status: 'cancellation_rejected' }, error: { code: 'CONFERENCIA_INICIADA', message: 'A conferência da onda #7 já começou.' } } };
+  gw.roteiroCancelamento.set('WTH-PED-53', [recusa, recusa]);
+  p.itens[0]!.qt = 4;
+  for (let i = 0; i < 4; i++) await giro();
+  assert.equal(cancelamentos('WTH-PED-53'), 1, 'não insiste a cada ciclo');
+  assert.equal(doc('WTH-PED-53')!.status, 0);
+  const [pend] = fila.listarPendencias();
+  assert.match(pend!.mensagem, /conferência da onda #7 já começou.*WTH-PROD-1 linha 1: WMS 10, Winthor 4/);
+  assert.equal(fila.listarQuarentena().length, 0, 'uma só linha para a pessoa olhar');
+
+  relogio.agora += 31 * 60_000;
+  await giro();
+  await giro();
+  assert.equal(cancelamentos('WTH-PED-53'), 2);
+  relogio.agora += 31 * 60_000;
+  for (let i = 0; i < 3; i++) await giro();
+  assert.deepEqual(doWms('WTH-PED-53'), [['1-1', 4]]);
+  assert.deepEqual(pendencias(), []);
+});
+
+test('alteração recusada pelo WMS e desfeita no Winthor: a pendência some e nada é cancelado', async () => {
+  const p = winthor.pedido({ numero: 54, itens: [{ codprod: 1, qt: 10 }] });
+  await giro();
+  await giro();
+  gw.roteiroCancelamento.set('WTH-PED-54', [{ status: 422, corpo: { success: false, error: { code: 'CONFERENCIA_INICIADA', message: 'x' } } }]);
+  p.itens[0]!.qt = 4;
+  await giro();
+  await giro();
+  assert.equal(pendencias().length, 1);
+  p.itens[0]!.qt = 10;
+  await giro();
+  assert.deepEqual(pendencias(), []);
+  relogio.agora += 31 * 60_000;
+  await giro();
+  assert.equal(doc('WTH-PED-54')!.status, 0);
+});
+
+test('cancelamento que o WMS só conclui depois: a versão nova espera, e a antiga nunca é tomada por ela', async () => {
+  const p = winthor.pedido({ numero: 55, itens: [{ codprod: 1, qt: 10 }] });
+  await giro();
+  await giro();
+  gw.cancelamentoDemorado = true;
+  p.itens[0]!.qt = 4;
+  await giro();
+  await giro();
+  assert.equal(doc('WTH-PED-55')!.status, 8);
+  assert.equal(fila.ultimaMensagem('documento_saida', 'WTH-PED-55')!.erro_codigo, 'CANCELAMENTO_EM_ANDAMENTO');
+  doc('WTH-PED-55')!.status = 9;
+  relogio.agora += 10 * 60_000;
+  await giro();
+  assert.deepEqual(doWms('WTH-PED-55'), [['1-1', 4]]);
+  assert.deepEqual(pendencias(), []);
+});
+
+test('conexão do WMS que não permite reenviar cancelado: para e diz o que ligar', async () => {
+  const p = winthor.pedido({ numero: 56, itens: [{ codprod: 1, qt: 10 }] });
+  await giro();
+  await giro();
+  gw.permiteReenvioCancelado = false;
+  p.itens[0]!.qt = 4;
+  await giro();
+  await giro();
+  const [q] = fila.listarQuarentena();
+  assert.equal(q!.erro_codigo, 'DOCUMENTO_CANCELADO_NO_WMS');
+  assert.match(q!.erro_mensagem!, /precisa permitir o reenvio/);
+});
+
+test('alterado e cancelado no Winthor no meio da troca: fica cancelado; alterado e bloqueado: espera voltar a liberado', async () => {
+  const a = winthor.pedido({ numero: 57, itens: [{ codprod: 1, qt: 10 }] });
+  const b = winthor.pedido({ numero: 58, itens: [{ codprod: 1, qt: 10 }] });
+  await giro();
+  await giro();
+  a.itens[0]!.qt = 4;
+  b.itens[0]!.qt = 4;
+  await giro();
+  a.dtcancel = new Date();
+  b.posicao = 'B';
+  for (let i = 0; i < 3; i++) await giro();
+  assert.equal(doc('WTH-PED-57')!.status, 9);
+  assert.equal(doc('WTH-PED-58')!.status, 9);
+  b.posicao = 'L';
+  await giro();
+  assert.deepEqual(doWms('WTH-PED-58'), [['1-1', 4]]);
+  assert.equal(doc('WTH-PED-57')!.status, 9);
+});
+
+test('serviço derrubado no meio da troca: continua de onde parou, sem duplicar', async () => {
+  const p = winthor.pedido({ numero: 59, itens: [{ codprod: 1, qt: 10 }] });
+  await giro();
+  await giro();
+  p.itens[0]!.qt = 4;
+  await acompanharPedidos(ctx());
+  fila.reservarLote('documento_saida', 'cancelar', 1); // caiu com o cancelamento saindo
+  fila.recuperarAposQueda();
+  for (let i = 0; i < 3; i++) await giro();
+  assert.deepEqual(doWms('WTH-PED-59'), [['1-1', 4]]);
+  assert.equal(cancelamentos('WTH-PED-59'), 1);
+});
+
+test('mudança feita pelo próprio conector no Winthor (corte) não cancela o pedido', async () => {
+  const p = winthor.pedido({ numero: 60, itens: [{ codprod: 1, qt: 10 }, { codprod: 1, qt: 2 }] });
+  await giro();
+  await giro();
+  await acompanharPedidos(ctx());
+  const { payload } = fila.listarAcompanhamentoDe('documento_saida', 'WTH-PED-60')!;
+  p.itens[1]!.qt = 1;
+  (payload.itens as { quantidade: number }[])[1]!.quantidade = 1;
+  fila.adotarConteudo('documento_saida', 'WTH-PED-60', payload);
+  for (let i = 0; i < 3; i++) await giro();
+  assert.equal(cancelamentos('WTH-PED-60'), 0);
+  p.itens[0]!.qt = 9; // agora sim, o cliente
+  await giro();
+  assert.equal(cancelamentos('WTH-PED-60'), 1);
+});
+
+test('mesmo produto em duas linhas: seguem separadas, e linha trocada no WMS é percebida', async () => {
+  const p = winthor.pedido({ numero: 61, itens: [{ codprod: 1, qt: 10 }, { codprod: 1, qt: 2, pvenda: 0 }] });
+  await giro();
+  assert.deepEqual(doWms('WTH-PED-61'), [['1-1', 10], ['1-2', 2]]);
+  assert.equal(p.localizacao, 'WMS');
+  const q = winthor.pedido({ numero: 62, itens: [{ codprod: 1, qt: 10 }, { codprod: 1, qt: 2 }] });
+  gw.antesDoGet.push((d) => ({ itens: d.itens.map((i, k) => ({ ...i, quantidade: k ? 10 : 2 })) }));
+  await giro();
+  assert.equal(q.localizacao, null);
+  assert.match(fila.listarPendencias()[0]!.mensagem, /linha 1-1/);
+});
+
+test('pedido enviado pela versão anterior (sem linhas) não é tomado por alterado', async () => {
+  const p = winthor.pedido({ numero: 63, itens: [{ codprod: 1, qt: 10 }, { codprod: 1, qt: 2 }] });
+  await lerPedidos(ctx());
+  // Como a 0.6 gravava: um item por produto, sem código de linha.
+  const m = fila.ultimaMensagem('documento_saida', 'WTH-PED-63')!;
+  const antigo = JSON.parse(m.payload!);
+  antigo.itens = [{ produto_codigo_erp: 'WTH-PROD-1', quantidade: 12, valor_unit: 1, valor_total: 12 }];
+  fila.enfileirar({ entidade: 'documento_saida', codigoErp: 'WTH-PED-63', payload: antigo });
+  winthor.ocupado = true;
+  await despachante().processarAteOcioso();
+  await giro();
+  await giro();
+  assert.equal(cancelamentos('WTH-PED-63'), 0);
+  winthor.ocupado = false;
+  relogio.agora += 20 * 60_000;
+  await giro();
+  assert.equal(p.localizacao, 'WMS');
+  assert.deepEqual(pendencias(), []);
+});
+
+test('linhas do pedido: código repetido ou ausente volta à soma por produto; linha zerada sai', () => {
+  const cab = { ORIGEM: 'PED', NUMERO: 9, CODIGO_ERP: 'WTH-PED-9', PARCEIRO_CODIGO_ERP: 'C', TIPO_SAIDA_CODIGO_ERP: 'T', DATA_EMISSAO: new Date() };
+  const l = (SEQ: number | null, QUANTIDADE: number, CODPROD = 1) => ({ SEQ, CODPROD, PRODUTO_CODIGO_ERP: `WTH-PROD-${CODPROD}`, QUANTIDADE, VALOR_TOTAL: QUANTIDADE });
+  const itens = (linhas: ReturnType<typeof l>[]) => (mapearPedido(cab, linhas).payload.itens as { codigo_item_erp?: string; quantidade: number }[]).map((i) => [i.codigo_item_erp, i.quantidade]);
+  assert.deepEqual(itens([l(1, 10), l(2, 2)]), [['1-1', 10], ['1-2', 2]]);
+  assert.deepEqual(itens([l(1, 10), l(1, 5, 2)]), [['1-1', 10], ['2-1', 5]], 'mesmo número em produtos diferentes é aceito');
+  assert.deepEqual(itens([l(1, 10), l(1, 2)]), [[undefined, 12]]);
+  assert.deepEqual(itens([l(null, 10), l(2, 2)]), [[undefined, 12]]);
+  assert.deepEqual(itens([l(1, 10), l(2, 0)]), [['1-1', 10]]);
 });
 
 test('cancelado no Winthor depois do aceite: cancela no WMS uma vez só; excluído: confirma em dois ciclos', async () => {
@@ -381,6 +618,38 @@ test('NF de entrada: enviada; NF com operações misturadas retida; cancelada no
   await lerNfEntrada(ctx());
   await despachante().processarAteOcioso();
   assert.equal(gw.documento('documentos-entrada', 'WTH-NFE-500')?.status, 9);
+});
+
+test('nota sem mudança: os itens não são relidos; qualquer mudança volta a ler', async () => {
+  const n = { numtransent: 500, numnota: 1, codfornec: 5, codoper: 'E', itens: [{ codprod: 1, qt: 10 }] };
+  winthor.nfs.set(500, n);
+  const itensLidos = async () => {
+    winthor.consultas = [];
+    const c = await lerNfEntrada(ctx());
+    return [winthor.consultas.filter((v) => v === 'WMS_CLT_NFENT_ITEM').length, c.lidos, c.semMudanca];
+  };
+  assert.deepEqual(await itensLidos(), [1, 1, 0], 'primeira vez: lê tudo');
+  await despachante().processarAteOcioso();
+  assert.deepEqual(await itensLidos(), [1, 1, 1], 'aceita agora: lê uma vez para guardar o resumo');
+  assert.deepEqual(await itensLidos(), [0, 1, 1], 'igual: não lê os itens');
+
+  n.itens[0]!.qt = 11;
+  assert.equal((await itensLidos())[0], 1);
+  assert.deepEqual(pendencias(), ['WTH-NFE-500:DOCUMENTO_ALTERADO_APOS_ENVIO']);
+  assert.equal((await itensLidos())[0], 1, 'enquanto está diferente do WMS, continua conferindo');
+  n.itens[0]!.qt = 10;
+  assert.equal((await itensLidos())[0], 1);
+  assert.deepEqual(pendencias(), []);
+  assert.equal((await itensLidos())[0], 0);
+
+  winthor.semAssinatura = true;
+  assert.equal((await itensLidos())[0], 1, 'view antiga, sem resumo: lê sempre');
+  winthor.semAssinatura = false;
+  await itensLidos();
+  (n as { cancelada?: boolean }).cancelada = true;
+  await lerNfEntrada(ctx());
+  await despachante().processarAteOcioso();
+  assert.equal(gw.documento('documentos-entrada', 'WTH-NFE-500')?.status, 9, 'cancelamento é visto pelo cabeçalho');
 });
 
 // ------------------------------------------------------------------ SQL real da marcação

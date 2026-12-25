@@ -240,7 +240,7 @@ test('diagnóstico: tudo certo, com aviso de usuário SYSTEM', async () => {
     const falhas = itens.filter((i) => i.situacao === 'FALHA');
     assert.deepEqual(falhas, [], JSON.stringify(falhas));
     assert.equal(itens.find((i) => i.item === 'Usuário do conector')!.situacao, 'AVISO');
-    assert.equal(itens.filter((i) => i.grupo === 'Views' && i.situacao === 'OK').length, 11);
+    assert.equal(itens.filter((i) => i.grupo === 'Views' && i.situacao === 'OK').length, 14);
     assert.equal(itens.find((i) => i.item === 'API Key')!.situacao, 'OK');
   } finally {
     rmSync(pasta, { recursive: true, force: true });

@@ -37,6 +37,18 @@ const OPCIONAIS: Record<string, [string, string][]> = {
   'documentos-saida': [['rota_codigo_erp', 'rotas']],
 };
 
+/** Dígito verificador da chave da NF-e. */
+export function digitoChave(c43: string): string {
+  if (!/^\d{43}$/.test(c43)) return '?';
+  const soma = [...c43].reverse().reduce((s, d, i) => s + Number(d) * (2 + (i % 8)), 0);
+  const r = soma % 11;
+  return String(r < 2 ? 0 : 11 - r);
+}
+export function chaveNfe(numero: number, serie = 1): string {
+  const base = `23${'2612'}${'11222333000181'}55${String(serie).padStart(3, '0')}${String(numero).padStart(9, '0')}1${'12345678'}`;
+  return base + digitoChave(base);
+}
+
 export interface DocumentoWms {
   id: string;
   codigo_erp: string;
@@ -44,7 +56,8 @@ export interface DocumentoWms {
   numero_pedido?: number;
   numero_nota?: string;
   status: number;
-  itens: { codigo_erp_produto: string; quantidade: number }[];
+  /** codigo_erp = código da linha no ERP, quando enviado. */
+  itens: { codigo_erp_produto: string; quantidade: number; codigo_erp?: string | null }[];
 }
 
 export class GatewayFalso {
@@ -63,6 +76,10 @@ export class GatewayFalso {
   /** Limite de lote forçado (simula servidor mais restrito). */
   limiteForcado: number | null = null;
   saudeOk = true;
+  /** Opção da conexão no WMS. */
+  permiteReenvioCancelado = true;
+  /** true = o WMS aceita o cancelamento e só conclui depois (conferência em andamento). */
+  cancelamentoDemorado = false;
   /** entidade (segmento da URL) -> codigo_erp -> id */
   gravados = new Map<string, Map<string, string>>();
   /** Respostas do cancelamento por codigo_erp (FIFO). */
@@ -84,6 +101,16 @@ export class GatewayFalso {
   antesDoGet: ((d: DocumentoWms) => Partial<DocumentoWms>)[] = [];
   /** Linhas de itens que a consulta de documento devolve no máximo. */
   maxLinhasConsulta = 1000;
+  /** Notas fiscais de saída: código da nota -> dados. */
+  notas = new Map<string, { pedido: string; situacao: string; corpo: any }>();
+  /** Motivo para o WMS não cancelar sozinho o pedido da nota cancelada. */
+  decisaoManual: string | null = null;
+  /** Saldo físico por produto; null = consulta de estoque desligada na conexão. */
+  estoque: Map<string, number> | null = new Map();
+  /** Chamado antes de cada consulta de estoque (movimentação durante a comparação). */
+  antesDoEstoque: ((porLista: boolean) => void) | null = null;
+  /** Registros por página nas listas (o WMS real aceita até 500). */
+  paginaMaxima = 500;
   /** Produtos inativos no WMS (documento que os cita é recusado inteiro, como na v13). */
   produtosInativos = new Set<string>();
 
@@ -156,9 +183,34 @@ export class GatewayFalso {
             [itensChave]: d.itens.slice(0, this.maxLinhasConsulta).map((i) => ({
               id: randomUUID(), produto_id: this.gravados.get('produtos')?.get(i.codigo_erp_produto) ?? randomUUID(), quantidade: i.quantidade,
               // Como no WMS real: só o item de pedido traz o nosso código.
-              ...(partesGet[1] === 'documentos-saida' ? { codigo_erp_produto: i.codigo_erp_produto } : {}),
+              ...(partesGet[1] === 'documentos-saida' ? { codigo_erp_produto: i.codigo_erp_produto, codigo_erp: i.codigo_erp ?? null } : {}),
             })) },
         });
+      }
+      const forcadaLista = this.roteiroGet.shift();
+      if (forcadaLista) return this.responder(res, forcadaLista.status, forcadaLista.corpo ?? { success: false, error: { code: 'X', message: 'forcada' } }, forcadaLista.cabecalhos);
+      const pagina = <T>(todos: T[]) => {
+        const de = Number(url.searchParams.get('cursor') ?? 0);
+        const n = Math.min(this.paginaMaxima, Number(url.searchParams.get('limit') ?? 100));
+        const mais = de + n < todos.length;
+        return { linhas: todos.slice(de, de + n), metadata: { paginacao: { limit: n, has_more: mais, next_cursor: mais ? String(de + n) : null } } };
+      };
+      if (caminho === '/inventory/estoque') {
+        if (!this.estoque) return this.responder(res, 403, { success: false, error: { code: 'FORBIDDEN', message: 'Consulta de estoque desligada para esta conexão.' } });
+        const codigos = url.searchParams.get('codigos_erp')?.split(',');
+        this.antesDoEstoque?.(codigos !== undefined);
+        const linha = ([codigo_erp, fisico]: [string, number]) => ({ codigo_erp, descricao: `Produto ${codigo_erp}`, totais: { fisico } });
+        if (codigos) {
+          if (codigos.length > 100) return this.responder(res, 400, { success: false, error: { code: 'VALIDATION_ERROR', message: 'No máximo 100 códigos por consulta' } });
+          const com = codigos.filter((c) => this.estoque!.get(c));
+          return this.responder(res, 200, { success: true, data: { itens: com.map((c) => linha([c, this.estoque!.get(c)!])), nao_encontrados: codigos.filter((c) => !this.estoque!.has(c)), sem_saldo: codigos.filter((c) => this.estoque!.get(c) === 0) } });
+        }
+        const p = pagina([...this.estoque].filter(([, q]) => q > 0).map(linha));
+        return this.responder(res, 200, { success: true, data: { itens: p.linhas }, metadata: p.metadata });
+      }
+      if (partesGet[0] === 'movements' && url.searchParams.has('limit')) {
+        const p = pagina([...(this.documentos.get(partesGet[1]!)?.values() ?? [])].filter((d) => d.status !== 99).map((d) => ({ id: d.id, codigo_erp: d.codigo_erp, status: d.status })));
+        return this.responder(res, 200, { success: true, data: p.linhas, metadata: p.metadata });
       }
       return this.responder(res, 200, { success: true, data: [] });
     }
@@ -173,6 +225,7 @@ export class GatewayFalso {
 
       const partes = caminho.split('/').filter(Boolean); // [grupo, entidade, (batch|codigo), (cancel)]
       const entidade = partes[1] ?? '';
+      if (partes[3] === 'notas-fiscais') return this.notaFiscal(req.method ?? '', res, decodeURIComponent(partes[2] ?? ''), partes[4] ? decodeURIComponent(partes[4]) : null, corpo);
       if (partes[3] === 'cancel') return this.cancelar(req, res, entidade, decodeURIComponent(partes[2] ?? ''));
       if (partes[2] !== 'batch') return this.responder(res, 404, { success: false, error: { code: 'NOT_FOUND', message: 'rota' } });
 
@@ -208,15 +261,28 @@ export class GatewayFalso {
           const docs = this.documentos.get(entidade) ?? new Map<string, DocumentoWms>();
           this.documentos.set(entidade, docs);
           const existente = docs.get(it.codigo_erp);
+          if (existente?.status === 9 && !this.permiteReenvioCancelado) {
+            return { codigo_erp: it.codigo_erp, ...extra, status: 'already_exists', id: existente.id, status_documento: 9 };
+          }
           if (existente && existente.status !== 9) {
             return { codigo_erp: it.codigo_erp, ...extra, status: 'already_exists', id: existente.id, status_documento: existente.status };
           }
-          const somados = new Map<string, number>();
-          for (const i of it.itens ?? []) somados.set(i.produto_codigo_erp, (somados.get(i.produto_codigo_erp) ?? 0) + Number(i.quantidade));
+          // Como fn_preparar_itens_documento: linha com código fica separada; sem código, soma por produto.
+          const somados = new Map<string, DocumentoWms['itens'][number]>();
+          for (const i of it.itens ?? []) {
+            const linha = entidade === 'documentos-saida' && i.codigo_item_erp ? String(i.codigo_item_erp) : null;
+            const k = `${i.produto_codigo_erp}#${linha ?? ''}`;
+            const atual = somados.get(k);
+            if (atual && linha) {
+              errors++;
+              return { codigo_erp: it.codigo_erp, ...extra, status: 'error', code: 'ITEMS_INVALID', error: 'codigo repetido', details: [{ produto_codigo_erp: i.produto_codigo_erp, codigo: 'CODIGO_ITEM_DUPLICADO' }] };
+            }
+            somados.set(k, { codigo_erp_produto: i.produto_codigo_erp, codigo_erp: linha, quantidade: (atual?.quantidade ?? 0) + Number(i.quantidade) });
+          }
           const doc: DocumentoWms = {
             id: randomUUID(), codigo_erp: it.codigo_erp, id_alteracao: extra.id_alteracao ?? null, status: 0,
             numero_pedido: it.numero_pedido, numero_nota: it.numero_nota,
-            itens: [...somados].map(([codigo_erp_produto, quantidade]) => ({ codigo_erp_produto, quantidade })),
+            itens: [...somados.values()],
           };
           docs.set(it.codigo_erp, doc);
           mapa.set(chave, doc.id);
@@ -251,6 +317,45 @@ export class GatewayFalso {
     }
   }
 
+  /** Como notas-fiscais.ts do gateway 1.23+: uma nota por requisição, validada campo a campo. */
+  private notaFiscal(metodo: string, res: ServerResponse, pedido: string, idNf: string | null, b: any): void {
+    const falha = (status: number, code: string, message: string, details?: unknown) => this.responder(res, status, { success: false, error: { code, message, ...(details ? { details } : {}) } });
+    const doc = this.documento('documentos-saida', pedido);
+    if (!doc || doc.status === 99) return falha(404, 'DOCUMENTO_NAO_ENCONTRADO', `Documento de saida '${pedido}' nao encontrado.`);
+    if (metodo === 'PATCH') {
+      const n = this.notas.get(idNf ?? '');
+      const estranhos = Object.keys(b).filter((k) => !['situacao', 'data_cancelamento', 'protocolo_cancelamento', 'motivo'].includes(k));
+      if (estranhos.length || b.situacao !== 'CANCELADA' || !b.data_cancelamento || (b.motivo && b.motivo.length < 15)) return falha(400, 'VALIDATION_ERROR', '1 campo(s) invalido(s).');
+      if (!n || n.pedido !== pedido) return falha(404, 'NF_NAO_ENCONTRADA', `NF ${idNf} não encontrada neste documento de saída.`);
+      if (Date.parse(b.data_cancelamento) < Date.parse(n.corpo.data_emissao)) return falha(400, 'VALIDATION_ERROR', 'data_cancelamento não pode ser anterior à data de emissão da NF.');
+      n.situacao = 'CANCELADA';
+      let cancelamento_pedido: unknown;
+      if (doc.status !== 9) {
+        if ([...this.notas.values()].some((x) => x.pedido === pedido && x.situacao === 'AUTORIZADA')) cancelamento_pedido = { sucesso: false, codigo: 'POSSUI_NF_AUTORIZADA', mensagem: 'refaturado' };
+        else if (this.decisaoManual) cancelamento_pedido = { sucesso: false, codigo: 'DECISAO_MANUAL', mensagem: this.decisaoManual };
+        else { doc.status = 9; cancelamento_pedido = { sucesso: true, codigo: 'CANCELADO', mensagem: 'ok' }; }
+      }
+      return this.responder(res, 200, { success: true, data: { codigo_erp: pedido, id_nf: idNf, status: 'updated', situacao: 'CANCELADA', ...(cancelamento_pedido ? { cancelamento_pedido } : {}) } });
+    }
+    const erros: { campo: string; mensagem: string }[] = [];
+    const exigir = (ok: boolean, campo: string) => { if (!ok) erros.push({ campo, mensagem: `${campo} invalido.` }); };
+    exigir(['55', '65'].includes(b.modelo), 'modelo');
+    exigir(/^\d{1,9}$/.test(b.numero_nf ?? ''), 'numero_nf');
+    exigir(/^\d{1,3}$/.test(b.serie ?? ''), 'serie');
+    exigir(['AUTORIZADA', 'DENEGADA', 'INUTILIZADA'].includes(b.situacao), 'situacao');
+    exigir(!Number.isNaN(Date.parse(b.data_emissao)), 'data_emissao');
+    exigir(typeof b.valor_total_nf === 'number' && b.valor_total_nf >= 0, 'valor_total_nf');
+    if (erros.length) return falha(400, 'VALIDATION_ERROR', `${erros.length} campo(s) invalido(s) na NF.`, erros);
+    if (b.situacao === 'AUTORIZADA' && digitoChave(b.chave_acesso?.slice(0, 43) ?? '') !== b.chave_acesso?.[43]) return falha(422, 'CHAVE_ACESSO_INVALIDA', 'chave_acesso deve ter 44 digitos com digito verificador valido.');
+    const antes = this.notas.get(b.codigo_erp_nf);
+    if (antes && antes.pedido !== pedido) return falha(409, 'NF_VINCULADA_OUTRO_DOCUMENTO', 'A NF já está registrada em outro documento de saída.');
+    if (antes?.situacao === 'CANCELADA') return falha(409, 'SITUACAO_NAO_PERMITIDA', 'A NF já está CANCELADA.');
+    this.notas.set(b.codigo_erp_nf, { pedido, situacao: b.situacao, corpo: b });
+    return this.responder(res, antes ? 200 : 201, {
+      success: true, data: { codigo_erp: pedido, codigo_erp_nf: b.codigo_erp_nf, status: antes ? 'updated' : 'created', id: randomUUID(), situacao: b.situacao, ...(doc.status === 9 ? { avisos: [{ codigo: 'PEDIDO_CANCELADO_NO_WMS', mensagem: 'O documento de saida esta cancelado no WMS; a NF foi registrada mesmo assim.' }] } : {}) },
+    });
+  }
+
   private cancelar(req: IncomingMessage, res: ServerResponse, entidade: string, codigo: string): void {
     const chave = String(req.headers['idempotency-key'] ?? '');
     if (chave && this.idempotencia.has(chave)) {
@@ -268,6 +373,10 @@ export class GatewayFalso {
     const doc = this.documento(entidade as 'documentos-saida', codigo);
     if (doc) {
       if (doc.status === 9) return this.responder(res, 200, { success: true, data: { codigo_erp: codigo, status: 'already_cancelled', success: true } });
+      if (this.cancelamentoDemorado) {
+        doc.status = 8;
+        return this.responder(res, 200, { success: true, data: { codigo_erp: codigo, status: 'cancellation_in_progress', success: true } });
+      }
       doc.status = 9;
     }
     const corpo = { success: true, data: { codigo_erp: codigo, status: 'cancelled', success: true }, metadata: { request_id: randomUUID() } };

@@ -2,7 +2,9 @@
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import type { DadosConfiguracao, RespostaConfiguracao, RespostaTeste, ResultadoOracle, ResultadoViews, ResultadoWms } from './configuracao';
-import type { RespostaAcao, RespostaPendencias, StatusGeral } from './tipos';
+import type { GrupoSituacao, RespostaAcao, RespostaAcoes, RespostaConciliacao, RespostaDetalhe, RespostaDiagnostico, RespostaDocumentos, RespostaPendencias, StatusGeral } from './tipos';
+
+export interface FiltroDocumentos { busca: string; tipo: string; grupo: GrupoSituacao | ''; limite: number }
 
 const noAplicativo = '__TAURI_INTERNALS__' in window;
 
@@ -16,6 +18,12 @@ async function chamar<T>(comando: string, args?: Record<string, unknown>): Promi
 export const conector = {
   status: () => chamar<StatusGeral>('obter_status'),
   pendencias: () => chamar<RespostaPendencias>('obter_pendencias'),
+  documentos: (f: FiltroDocumentos) => chamar<RespostaDocumentos>('listar_documentos', { ...f }),
+  documento: (entidade: string, chave: string) => chamar<RespostaDetalhe>('detalhar_documento', { entidade, chave }),
+  tentarDeNovo: (alvo: { entidade: string; chave: string } | { codigo: string; tipo: string }) => chamar<RespostaAcao>('tentar_de_novo', { alvo }),
+  resolverPendencia: (alvo: { entidade: string; chave: string; codigo: string; motivo: string }) => chamar<RespostaAcao>('resolver_pendencia', { alvo }),
+  conciliacao: () => chamar<RespostaConciliacao>('obter_conciliacao'),
+  salvarPlanilhaConciliacao: () => chamar<RespostaAcao & { arquivo?: string }>('salvar_planilha_conciliacao'),
   rodarRotina: (rotina: string) => chamar<RespostaAcao>('rodar_rotina', { rotina }),
   iniciarServico: () => chamar<RespostaAcao>('iniciar_servico'),
   abrirLogs: () => chamar<void>('abrir_pasta_logs'),
@@ -26,6 +34,8 @@ export const conector = {
   liberarInstantClient: (pasta: string) => chamar<RespostaAcao>('liberar_instant_client', { pasta }),
   salvarConfiguracao: (dados: DadosConfiguracao) => chamar<RespostaAcao>('salvar_configuracao', { dados }),
   salvarMaterialTi: (relatorio: string | null, esquema: string, filial: string) => chamar<RespostaAcao>('salvar_material_ti', { relatorio, esquema, filial }),
+  diagnosticar: () => chamar<RespostaDiagnostico>('fazer_diagnostico'),
+  acoes: () => chamar<RespostaAcoes>('listar_acoes'),
   exportarDiagnostico: () => chamar<RespostaAcao & { arquivo?: string }>('exportar_diagnostico'),
 };
 
