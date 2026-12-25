@@ -1,4 +1,4 @@
-# Guia de instalação do Conector Winthor (0.6, teste)
+# Guia de instalação do Conector Winthor (0.7, em desenvolvimento)
 
 Para quem está implantando. A configuração é feita no próprio aplicativo.
 
@@ -22,8 +22,10 @@ Abra o aplicativo. No primeiro uso, ele mostra o assistente de configuração. S
 O responsável pelo banco aplica, nesta ordem:
 
 1. `01_precheck_colunas.sql`: só leitura. O passo 1 precisa voltar **zero linhas**.
-2. `02_views_wms_clt.sql`: cria as 14 views `WMS_CLT_*`. Não altera tabelas.
+2. `02_views_wms_clt.sql`: cria as 15 views `WMS_CLT_*`. Não altera tabelas.
 3. `04_usuario_conector.sql`: cria o usuário do conector. **Troque a senha** marcada no script.
+
+Atualizando de uma versão anterior? Aplique de novo o `02` e só o passo 4 do `04`, porque o usuário já existe. A tela **Suporte** avisa quando as views estão em versão antiga.
 
 Os scripts `03` e `05` são conferências, só de leitura, para validar os dados com o cliente.
 
@@ -36,6 +38,14 @@ Os scripts `03` e `05` são conferências, só de leitura, para validar os dados
 5. **Conferir e salvar:** o Windows pede permissão de administrador, e o conector começa a rodar.
 
 Para mudar depois, use o botão **Configurações** no painel.
+
+## Horário de trabalho
+
+Em **Configurações › O que enviar**, marque **Ler menos fora do horário de trabalho** para escolher o começo, o fim e o intervalo usado fora dele. O horário segue o fuso da filial. Os botões de ler agora continuam funcionando a qualquer hora.
+
+## Suporte
+
+A tela **Suporte** faz o diagnóstico, gera o pacote para o suporte (sem senha, chave ou dados de clientes) e mostra as últimas ações, com quem fez e o que mudou.
 
 ## Nota fiscal de saída
 

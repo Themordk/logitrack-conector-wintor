@@ -2,7 +2,7 @@
 
 Programa que liga o Winthor (Oracle) ao WMS CORE LogiTrack. Roda como serviço do Windows na rede do cliente: lê o Winthor, envia ao WMS e só dá um documento por entregue depois de ler de volta e conferir item a item.
 
-> Versão atual: 0.5 (teste). Vai do Winthor para o WMS. O retorno do WMS para o Winthor chega na 0.9.
+> Versão de teste publicada: 0.6. Em desenvolvimento: 0.7. Vai do Winthor para o WMS. O retorno do WMS para o Winthor chega na 0.9.
 
 ## Instalar
 

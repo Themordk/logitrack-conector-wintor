@@ -28,8 +28,16 @@
 - Cada linha do pedido vai separada, com o seu número. Antes, o mesmo produto em duas linhas era somado.
 - A leitura de volta confere linha por linha.
 
+**Suporte e configuração**
+- Tela Suporte: diagnóstico, pacote para o suporte, dados do conector e últimas ações, com quem fez, o valor antigo e o novo. Senha e chave nunca aparecem.
+- Configurações: ler menos fora do horário de trabalho, voltar ao padrão, e aviso quando a leitura demora mais da metade do intervalo.
+
+**Leitura mais leve**
+- Nota de entrada que não mudou não tem mais os itens lidos a cada ciclo. O conector compara um resumo que vem na própria view.
+- As views têm versão. O assistente e o diagnóstico avisam quando o banco está com scripts antigos.
+
 **Banco do Winthor**
-- Script 02 na versão 1.3: views novas `WMS_CLT_PEDIDOS_TODOS`, `WMS_CLT_ESTOQUE` e `WMS_CLT_NFSAIDA`. É preciso aplicar os scripts 02 e 04 de novo; o assistente mostra o que falta.
+- Script 02 na versão 1.3: views novas `WMS_CLT_PEDIDOS_TODOS`, `WMS_CLT_ESTOQUE`, `WMS_CLT_NFSAIDA` e `WMS_CLT_VERSAO`. É preciso aplicar os scripts 02 e 04 de novo; o assistente mostra o que falta.
 
 ## 0.6.0 · em teste
 

@@ -660,6 +660,7 @@ DROP VIEW {{esquema}}.wms_clt_estoque;
 DROP VIEW {{esquema}}.wms_clt_pedidos_situacao;
 DROP VIEW {{esquema}}.wms_clt_pedidos_item;
 DROP VIEW {{esquema}}.wms_clt_pedidos;
+DROP VIEW {{esquema}}.wms_clt_pedidos_todos;
 DROP VIEW {{esquema}}.wms_clt_nfent_item;
 DROP VIEW {{esquema}}.wms_clt_nfent;
 DROP VIEW {{esquema}}.wms_clt_embalagens;

@@ -51,7 +51,7 @@ const LISTA: Record<string, Orientacao> = {
   DOCUMENTO_EXCLUIDO: { titulo: 'Excluído no WMS', quem: 'supervisor', fazer: 'O documento foi excluído no WMS e não volta por aqui. Lance à mão no WMS, se for preciso.', acao: null },
   DOCUMENTO_DUPLICADO: { titulo: 'Já existe outro igual no WMS', quem: 'suporte_logitrack', fazer: 'Há outro documento ativo com o mesmo número para este parceiro. Cancele o que estiver errado e tente de novo.', acao: 'tentar' },
   CONFIGURACAO_WMS_INCOMPLETA: { titulo: 'Falta configurar o WMS', quem: 'suporte_logitrack', fazer: 'Complete no WMS o que o motivo aponta e tente de novo.', acao: 'tentar' },
-  RETENTATIVAS_ESGOTADAS: { titulo: 'Falhou por mais de 24 horas', quem: 'suporte_logitrack', fazer: 'Gere o pacote de suporte no Painel e mande ao suporte. Pode tentar de novo.', acao: 'tentar' },
+  RETENTATIVAS_ESGOTADAS: { titulo: 'Falhou por mais de 24 horas', quem: 'suporte_logitrack', fazer: 'Gere o pacote na tela Suporte e mande ao suporte. Pode tentar de novo.', acao: 'tentar' },
 };
 
 /** Diferenças da conciliação. O conector só aponta: nenhuma tem botão. */
@@ -68,7 +68,7 @@ export function orientar(codigo: string): Orientacao {
   const o = LISTA[codigo];
   if (o) return o;
   const e = descreverErro(codigo);
-  return { titulo: e.mensagem.replace(/[.;(].*$/s, ''), quem: e.responsavel, fazer: 'Gere o pacote de suporte no Painel e mande ao suporte. Pode tentar de novo.', acao: 'tentar' };
+  return { titulo: e.mensagem.replace(/[.;(].*$/s, ''), quem: e.responsavel, fazer: 'Gere o pacote na tela Suporte e mande ao suporte. Pode tentar de novo.', acao: 'tentar' };
 }
 
 const NOMES: Record<string, string> = {

@@ -47,6 +47,12 @@
   "cadastros": {
     "intervaloMin": 15
   },
+  "expediente": {
+    "ativo": false,
+    "inicio": "06:00",
+    "fim": "20:00",
+    "intervaloForaMin": 15
+  },
   "conciliacao": {
     "ativa": true,
     "horario": "03:00",
