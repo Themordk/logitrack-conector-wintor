@@ -150,7 +150,7 @@ test('falha temporária: espera crescente e quarentena depois do prazo máximo',
   assert.deepEqual(esperas, [1000, 2000, 4000, 8000]);
   r.agora += 3_600_000;
   const [m] = fila.reservarLote('rota', 'upsert', 1);
-  assert.equal(fila.marcarRetentativa(m!.id, { codigo: 'GATEWAY_INDISPONIVEL', mensagem: '503' }), 'QUARENTENA');
+  assert.equal(fila.marcarRetentativa(m!.id, { codigo: 'ERRO_TEMPORARIO_BANCO', mensagem: 'deadlock' }), 'QUARENTENA');
   assert.equal(fila.obter(m!.id)!.erro_codigo, 'RETENTATIVAS_ESGOTADAS');
   fila.fechar();
 });

@@ -11,11 +11,14 @@
  *   item com quantidade <= 0 ou não numérica        retido                      ITEM_QUANTIDADE_INVALIDA
  *   NF com operações (CODOPER) misturadas           retida                      NF_OPERACOES_MISTURADAS
  *   NF sem parceiro ou tipo de entrada              retida                      DOCUMENTO_INCOMPLETO
+ *   itens lidos não batem com o cabeçalho           retido, lê de novo          LEITURA_INCOMPLETA
  *
  * Itens do mesmo produto em várias linhas são somados num item só (o LogiTrack faria o mesmo);
  * assim a conferência com o WMS compara produto a produto.
  */
 import { arredondar, num, txt } from './mapa-cadastros.js';
+
+export { diferencasItens, quantidadesPorProduto } from '../../motor/itens.js';
 
 type Linha = Record<string, unknown>;
 
@@ -67,31 +70,25 @@ export function consolidarItens(linhas: Linha[]): { itens: ItemConsolidado[]; pr
   return { itens: [...mapa.values()], problema };
 }
 
-/** Mapa produto -> quantidade, para comparar documento do WMS com o Winthor. */
-export function quantidadesPorProduto(itens: { produto: string; quantidade: number }[]): Map<string, number> {
-  const m = new Map<string, number>();
-  for (const it of itens) m.set(it.produto, arredondar((m.get(it.produto) ?? 0) + it.quantidade));
-  return m;
-}
-
-/** Diferenças entre dois mapas produto -> quantidade (vazio = iguais). */
-export function diferencasItens(esperado: Map<string, number>, encontrado: Map<string, number>, rotulos = { esperado: 'esperado', encontrado: 'encontrado' }): string[] {
-  const dif: string[] = [];
-  for (const [p, q] of esperado) {
-    const e = encontrado.get(p);
-    if (e === undefined) dif.push(`${p}: ${rotulos.encontrado} não tem (${rotulos.esperado} ${q})`);
-    else if (Math.abs(e - q) > 1e-6) dif.push(`${p}: ${rotulos.esperado} ${q}, ${rotulos.encontrado} ${e}`);
-  }
-  for (const [p, q] of encontrado) if (!esperado.has(p)) dif.push(`${p}: só ${rotulos.encontrado} tem (${q})`);
-  return dif;
-}
-
 function dataIso(v: unknown): string | undefined {
   if (v instanceof Date && !Number.isNaN(v.getTime())) return v.toISOString();
   const t = txt(v);
   if (!t) return undefined;
   const d = new Date(t);
   return Number.isNaN(d.getTime()) ? undefined : d.toISOString();
+}
+
+/** Confere se vieram todos os itens que o cabeçalho diz ter (null = confere ou não há como saber). */
+export function leituraIncompleta(cab: Linha, linhas: Linha[], campoValor?: string): string | null {
+  const esperado = num(cab.QTD_ITENS);
+  if (esperado !== undefined && esperado !== linhas.length) return `o Winthor informa ${esperado} item(ns) e a leitura trouxe ${linhas.length}`;
+  const total = campoValor ? num(cab[campoValor]) : undefined;
+  if (total !== undefined && linhas.length > 0) {
+    const soma = linhas.reduce((s, l) => s + (num(l.VALOR_TOTAL) ?? 0), 0);
+    // Cada linha chega arredondada em centavos: tolerância de meio centavo por item.
+    if (Math.abs(soma - total) > 0.005 * linhas.length + 0.01) return `o valor dos itens (${soma.toFixed(2)}) não bate com o do cabeçalho (${total.toFixed(2)})`;
+  }
+  return null;
 }
 
 // ------------------------------------------------------------------ pedidos e requisições
@@ -137,10 +134,13 @@ export function mapearPedido(cab: Linha, linhasItens: Linha[]): DocumentoMapeado
   const vendedor = txt(cab.VENDEDOR);
   if (vendedor) payload.vendedor = vendedor.slice(0, 150);
 
+  const faltaItem = leituraIncompleta(cab, linhasItens);
   const rotulo = origem === 'REQ' ? `Requisição ${numero}` : `Pedido ${numero}`;
   let pendencia: Pendencia | null = null;
   if (!payload.parceiro_codigo_erp || !payload.tipo_saida_codigo_erp || !payload.data_emissao || !codigoErp) {
     pendencia = { codigo: 'DOCUMENTO_INCOMPLETO', mensagem: `${rotulo}: falta cliente, tipo de saída ou data de emissão no Winthor; não enviado.` };
+  } else if (faltaItem) {
+    pendencia = { codigo: 'LEITURA_INCOMPLETA', mensagem: `${rotulo}: ${faltaItem}; não enviado. O conector lê de novo sozinho.` };
   } else if (itens.length === 0) {
     pendencia = { codigo: 'DOCUMENTO_SEM_ITENS', mensagem: `${rotulo} sem itens no Winthor; não enviado.` };
   } else if (problema) {
@@ -177,12 +177,15 @@ export function mapearNfEntrada(cab: Linha, linhasItens: Linha[]): DocumentoMape
   const chave = txt(cab.CHAVE_NFE);
   if (chave && /^\d{44}$/.test(chave)) payload.chave_nfe = chave;
 
+  const faltaItem = leituraIncompleta(cab, linhasItens, 'VALOR_TOTAL_PRODUTOS');
   const rotulo = `NF ${payload.numero_nota} (transação ${numero})`;
   let pendencia: Pendencia | null = null;
   if ((num(cab.QTD_CODOPER) ?? 1) > 1) {
     pendencia = { codigo: 'NF_OPERACOES_MISTURADAS', mensagem: `${rotulo}: itens com tipos de operação diferentes (CODOPER) na mesma nota; não enviada. Conferir o lançamento no Winthor.` };
   } else if (!numeroNota || !payload.parceiro_codigo_erp || !payload.tipo_entrada_codigo_erp || !payload.data_emissao || !payload.data_entrada || !codigoErp) {
     pendencia = { codigo: 'DOCUMENTO_INCOMPLETO', mensagem: `${rotulo}: falta número, fornecedor, tipo de entrada ou datas no Winthor; não enviada.` };
+  } else if (faltaItem) {
+    pendencia = { codigo: 'LEITURA_INCOMPLETA', mensagem: `${rotulo}: ${faltaItem}; não enviada. O conector lê de novo sozinho.` };
   } else if (itens.length === 0) {
     pendencia = { codigo: 'DOCUMENTO_SEM_ITENS', mensagem: `${rotulo} sem itens ativos no Winthor; não enviada.` };
   } else if (problema) {

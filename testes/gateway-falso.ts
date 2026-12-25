@@ -82,6 +82,8 @@ export class GatewayFalso {
   roteiroGet: Falha[] = [];
   /** Muda o documento gravado logo antes de responder o próximo GET (FIFO): devolve a cópia alterada. */
   antesDoGet: ((d: DocumentoWms) => Partial<DocumentoWms>)[] = [];
+  /** Linhas de itens que a consulta de documento devolve no máximo. */
+  maxLinhasConsulta = 1000;
   /** Produtos inativos no WMS (documento que os cita é recusado inteiro, como na v13). */
   produtosInativos = new Set<string>();
 
@@ -151,7 +153,11 @@ export class GatewayFalso {
         return this.responder(res, 200, {
           success: true,
           data: { id: d.id, codigo_erp: d.codigo_erp, id_alteracao: d.id_alteracao, numero_pedido: d.numero_pedido, numero_nota: d.numero_nota, status: d.status,
-            [itensChave]: d.itens.map((i) => ({ id: randomUUID(), produto_id: randomUUID(), ...i })) },
+            [itensChave]: d.itens.slice(0, this.maxLinhasConsulta).map((i) => ({
+              id: randomUUID(), produto_id: this.gravados.get('produtos')?.get(i.codigo_erp_produto) ?? randomUUID(), quantidade: i.quantidade,
+              // Como no WMS real: só o item de pedido traz o nosso código.
+              ...(partesGet[1] === 'documentos-saida' ? { codigo_erp_produto: i.codigo_erp_produto } : {}),
+            })) },
         });
       }
       return this.responder(res, 200, { success: true, data: [] });
