@@ -214,6 +214,11 @@ test('nota de 1.200 itens, com linhas repetidas: igual nos dois sistemas', async
   await dba.execute(`UPDATE ${ESQUEMA}.PCMOV SET QT = QT + 1 WHERE NUMTRANSENT = 500 AND CODPROD = 7`);
   await dba.commit();
   assert.equal(await lidas(), true);
+  assert.deepEqual(fila.listarPendencias().map((x) => x.codigo), ['DOCUMENTO_ALTERADO_APOS_ENVIO']);
+  await dba.execute(`UPDATE ${ESQUEMA}.PCMOV SET QT = QT - 1 WHERE NUMTRANSENT = 500 AND CODPROD = 7`);
+  await dba.commit();
+  assert.equal(await lidas(), true);
+  assert.deepEqual(fila.listarPendencias(), []);
 });
 
 test('mesma foto: item gravado por outra pessoa no meio da leitura não aparece pela metade', async () => {
