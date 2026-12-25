@@ -59,7 +59,42 @@ pub async fn obter_status(app: AppHandle) -> Value {
 
 #[tauri::command]
 pub async fn obter_pendencias() -> Value {
-    em_segundo_plano(|| acao(servico::get("/v1/pendencias?limite=100", Duration::from_secs(10)))).await
+    em_segundo_plano(|| acao(servico::get("/v1/pendencias?limite=50", Duration::from_secs(10)))).await
+}
+
+#[tauri::command]
+pub async fn listar_documentos(busca: String, tipo: String, grupo: String, limite: u32) -> Value {
+    let filtros = [("busca", busca), ("tipo", tipo), ("grupo", grupo), ("limite", limite.to_string())];
+    em_segundo_plano(move || acao(servico::get_com("/v1/documentos", &filtros, Duration::from_secs(15)))).await
+}
+
+#[tauri::command]
+pub async fn detalhar_documento(entidade: String, chave: String) -> Value {
+    let filtros = [("entidade", entidade), ("chave", chave)];
+    em_segundo_plano(move || acao(servico::get_com("/v1/documentos/detalhe", &filtros, Duration::from_secs(15)))).await
+}
+
+/// Quem está usando o Windows, para o registro das ações feitas à mão.
+fn usuario() -> String {
+    std::env::var("USERNAME").or_else(|_| std::env::var("USER")).unwrap_or_else(|_| String::from("não informado"))
+}
+
+/// Acrescenta quem pediu ao que veio da janela.
+fn com_usuario(mut corpo: Value) -> Value {
+    if let Some(m) = corpo.as_object_mut() {
+        m.insert("usuario".into(), json!(usuario()));
+    }
+    corpo
+}
+
+#[tauri::command]
+pub async fn tentar_de_novo(alvo: Value) -> Value {
+    em_segundo_plano(move || acao(servico::post("/v1/pendencias/tentar", com_usuario(alvo), Duration::from_secs(15)))).await
+}
+
+#[tauri::command]
+pub async fn resolver_pendencia(alvo: Value) -> Value {
+    em_segundo_plano(move || acao(servico::post("/v1/pendencias/resolver", com_usuario(alvo), Duration::from_secs(15)))).await
 }
 
 #[tauri::command]

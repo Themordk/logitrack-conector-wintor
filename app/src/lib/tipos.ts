@@ -51,22 +51,44 @@ export interface StatusGeral {
   computador: string;
 }
 
-export interface Pendencia {
+export type Tom = 'success' | 'warning' | 'danger' | 'info' | 'neutral';
+
+export interface ItemPendente {
   entidade: string;
   chave: string;
+  numero: string | null;
   codigo: string;
-  mensagem: string;
-  criado_em: number;
+  motivo: string;
+  desde: number;
 }
 
-export interface Recusado {
-  id: number;
+/** Pendências com o mesmo motivo (winthor/orientacoes.ts diz quem resolve e o que fazer). */
+export interface GrupoPendencias {
+  codigo: string;
+  tipo: 'documento' | 'cadastro';
+  titulo: string;
+  quem: string;
+  fazer: string;
+  acao: 'tentar' | 'resolver' | null;
+  total: number;
+  itens: ItemPendente[];
+}
+
+export type GrupoSituacao = 'atencao' | 'andamento' | 'conferido' | 'cancelado';
+
+export interface Documento {
   entidade: string;
   chave: string;
-  erro_codigo: string | null;
-  erro_mensagem: string | null;
-  responsavel: string;
-  atualizado_em: number;
+  numero: string | null;
+  parceiro: string | null;
+  itens: number | null;
+  situacao: { grupo: GrupoSituacao; rotulo: string; tom: Tom };
+  atualizadoEm: number;
+}
+
+export interface DetalheDocumento extends Documento {
+  eventos: { em: number; titulo: string; detalhe?: string; tom: Tom }[];
+  itensDetalhe: { produto: string; linha: string | null; quantidade: number }[];
 }
 
 export interface RespostaAcao {
@@ -77,6 +99,17 @@ export interface RespostaAcao {
 }
 
 export interface RespostaPendencias extends RespostaAcao {
-  pendencias?: Pendencia[];
-  quarentena?: Recusado[];
+  grupos?: GrupoPendencias[];
+  total?: number;
+}
+
+export interface RespostaDocumentos extends RespostaAcao {
+  documentos?: Documento[];
+  total?: number;
+  cortado?: boolean;
+}
+
+export interface RespostaDetalhe extends RespostaAcao {
+  documento?: DetalheDocumento;
+  pendencias?: GrupoPendencias[];
 }

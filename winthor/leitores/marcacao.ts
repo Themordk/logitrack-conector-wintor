@@ -48,7 +48,7 @@ export interface OpcoesMarcador {
 function bloquear(chave: string, motivo: string): never {
   throw new BloqueioPosProcessamento(`Pedido não marcado no Winthor: ${motivo}`, {
     codigo: 'PEDIDO_NAO_MARCADO',
-    mensagem: `${chave} NÃO foi marcado no Winthor (LOCALIZACAOPEDIDO continua vazio): ${motivo}. Conferir no WMS e no Winthor; depois "conector marcacoes --reavaliar ${chave}".`,
+    mensagem: `O pedido está no WMS e não foi marcado como importado no Winthor: ${motivo}.`,
   });
 }
 
@@ -77,7 +77,7 @@ export function criarPosDocumento(op: OpcoesMarcador): PosProcessador {
       if (pedido) bloquear(m.chave, e.message);
       throw new BloqueioPosProcessamento(`Documento diferente no WMS: ${e.message}`, {
         codigo: 'DOCUMENTO_DIVERGENTE_NO_WMS',
-        mensagem: `${m.chave}: ${e.message}. Conferir no WMS e no Winthor; depois "conector marcacoes --reavaliar ${m.chave}".`,
+        mensagem: `O documento no WMS está diferente do que foi enviado: ${e.message}.`,
       });
     }
     op.fila.marcarConferido(m.id);
@@ -112,10 +112,12 @@ export function criarPosDocumento(op: OpcoesMarcador): PosProcessador {
 
     switch (r.resultado) {
       case 'marcado':
+        op.fila.registrarMarcado(m.id);
         op.fila.resolverPendencia('documento_saida', m.chave, 'PEDIDO_NAO_MARCADO');
         op.log.info('marcacao.pedido_marcado', { chave: m.chave, numped: o.numero, itens: doWms.size });
         return;
       case 'ja_marcado':
+        op.fila.registrarMarcado(m.id);
         op.fila.resolverPendencia('documento_saida', m.chave, 'PEDIDO_NAO_MARCADO');
         op.log.info('marcacao.ja_marcado', { chave: m.chave, numped: o.numero });
         return;

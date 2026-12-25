@@ -11,13 +11,15 @@ import type { Server } from 'node:http';
 import { iniciarApiLocal, obterToken, recusa, type Corpo, type Resposta, type Rota } from '../motor/api-local.js';
 import { caminhoToken, caminhoTokenAdmin } from '../motor/caminhos.js';
 import { carregarConfig, ErroConfig, PORTA_API_LOCAL, type ConfigConector } from '../motor/config.js';
-import { ehEntidade } from '../motor/contrato.js';
-import { descreverErro } from '../motor/erros.js';
+import { ehEntidade, type Entidade } from '../motor/contrato.js';
+import { detalharDocumento, listarDocumentos, type GrupoSituacao } from '../motor/fila/consulta.js';
 import { situacaoFuso } from '../motor/fuso.js';
 import type { Logger } from '../motor/log.js';
 import { ErroTrava } from '../motor/trava.js';
 import { VERSAO_CONECTOR } from '../motor/versao.js';
 import { executarDiagnostico } from '../winthor/diagnostico.js';
+import { emPalavras, orientar } from '../winthor/orientacoes.js';
+import { agruparPendencias, tentarDeNovo } from '../winthor/pendencias.js';
 import { tarefasWinthor } from '../winthor/leitores/tarefas.js';
 import { montarConector, type Conector, type OpcoesMontagem } from '../winthor/montagem.js';
 import { executarEmProcesso, type ExecutarPedido } from './assistente.js';
@@ -166,17 +168,49 @@ export async function hospedar(op: OpcoesHospedeiro): Promise<Hospedeiro> {
   const rotas: Record<string, Rota> = {
     'GET /v1/status': { executar: status },
     'GET /v1/pendencias': {
-      executar: comConector((c, _b, q) => ({
-        ok: true,
-        pendencias: c.fila.listarPendencias({ limite: limite(q) }),
-        quarentena: c.fila.listarQuarentena({ limite: limite(q) }).map(({ payload: _p, ...m }) => ({ ...m, responsavel: descreverErro(m.erro_codigo ?? '').responsavel })),
-        marcacoes: c.fila.listarPosBloqueados(limite(q)).map(({ payload: _p, ...m }) => m),
-      })),
+      executar: comConector((c, _b, q) => ({ ok: true, ...agruparPendencias(c.fila, limite(q)) })),
     },
     'GET /v1/documentos': {
       executar: comConector((c, _b, q) => {
-        const busca = texto(q.get('busca'));
-        return busca ? { ok: true, historico: c.fila.historico({ busca, limite: limite(q) }) } : recusa(400, 'BUSCA_VAZIA', 'Informe o número do pedido ou da nota.');
+        const grupo = texto(q.get('grupo'));
+        return {
+          ok: true,
+          ...listarDocumentos(c.fila, {
+            busca: texto(q.get('busca')), tipo: texto(q.get('tipo')), limite: limite(q),
+            grupo: grupo && ['atencao', 'andamento', 'conferido', 'cancelado'].includes(grupo) ? (grupo as GrupoSituacao) : undefined,
+          }),
+        };
+      }),
+    },
+    'GET /v1/documentos/detalhe': {
+      executar: comConector((c, _b, q) => {
+        const entidade = q.get('entidade') ?? '';
+        const d = ehEntidade(entidade) ? detalharDocumento(c.fila, entidade, q.get('chave') ?? '', 'Winthor', emPalavras) : null;
+        if (!d) return recusa(404, 'DOCUMENTO_NAO_ENCONTRADO', 'O conector não conhece este documento.');
+        return { ok: true, documento: d, pendencias: agruparPendencias(c.fila, 10, d).grupos };
+      }),
+    },
+    // Tentar de novo não muda dado nenhum: qualquer pessoa neste computador pode, e fica registrado.
+    'POST /v1/pendencias/tentar': {
+      executar: comConector((c, corpo) => {
+        const entidade = texto(corpo.entidade);
+        const f = { chave: texto(corpo.chave), codigo: texto(corpo.codigo), tipo: texto(corpo.tipo) };
+        if (entidade && !ehEntidade(entidade)) return recusa(400, 'ENTIDADE_INVALIDA', 'Tipo de registro desconhecido.');
+        if (!(entidade && f.chave) && !f.codigo) return recusa(400, 'FILTRO_VAZIO', 'Escolha o que tentar de novo.');
+        const r = tentarDeNovo(c.fila, { ...f, entidade: entidade as Entidade | undefined, usuario: texto(corpo.usuario) ?? 'não informado' });
+        // Lê agora, em vez de esperar o próximo ciclo.
+        if (r.entidades.has('documento_saida')) for (const n of ['pedidos', 'situacao-pedidos']) c.rodarRotina(n);
+        if (r.entidades.has('documento_entrada')) c.rodarRotina('nf-entrada');
+        return { ok: true, total: r.total, mensagem: r.total === 0 ? 'Nada para tentar de novo.' : r.total === 1 ? 'Tentando de novo agora.' : `Tentando de novo ${r.total} registros.` };
+      }),
+    },
+    'POST /v1/pendencias/resolver': {
+      executar: comConector((c, corpo) => {
+        const p = { entidade: texto(corpo.entidade) ?? '', chave: texto(corpo.chave) ?? '', codigo: texto(corpo.codigo) ?? '', motivo: texto(corpo.motivo) ?? '', usuario: texto(corpo.usuario) ?? 'não informado' };
+        if (p.motivo.length < 5) return recusa(400, 'MOTIVO_VAZIO', 'Escreva o que foi conferido.');
+        if (orientar(p.codigo).acao !== 'resolver') return recusa(400, 'NAO_SE_APLICA', 'Esta pendência some sozinha quando a causa é corrigida.');
+        if (!c.fila.resolverPendenciaPor(p)) return recusa(404, 'PENDENCIA_INEXISTENTE', 'Esta pendência já foi resolvida.');
+        return { ok: true, mensagem: 'Pendência resolvida.' };
       }),
     },
     'POST /v1/rotinas/rodar': {

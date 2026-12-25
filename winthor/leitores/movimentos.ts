@@ -28,7 +28,7 @@
  */
 import type { ConfigConector } from '../../motor/config.js';
 import { dependenciasDoPayload, PRIORIDADE, type Entidade } from '../../motor/contrato.js';
-import { ORIGEM_SUBSTITUICAO, ORIGEM_SUBSTITUICAO_CABECALHO, type Fila } from '../../motor/fila/fila.js';
+import { NOVA_TENTATIVA_PEDIDA, ORIGEM_SUBSTITUICAO, ORIGEM_SUBSTITUICAO_CABECALHO, type Fila } from '../../motor/fila/fila.js';
 import type { Logger } from '../../motor/log.js';
 import type { FonteDados, Linha } from '../oracle/fonte.js';
 import { lerNaMesmaFoto, type LeitorErp } from '../../motor/fonte.js';
@@ -123,6 +123,10 @@ async function itensPorNumero(ctx: ContextoMovimentos, leitor: LeitorErp, view: 
 function processarDocumento(ctx: ContextoMovimentos, d: DocumentoMapeado, c: ContagemMovimentos, prioridade: number): void {
   const { fila } = ctx;
   c.lidos++;
+  fila.anotarDocumento({
+    entidade: d.entidade, chave: d.codigoErp, numero: String(d.payload.numero_nota ?? d.payload.numero_pedido ?? d.numero),
+    parceiro: (d.payload.parceiro_codigo_erp as string | undefined) ?? null, itens: d.linhas,
+  });
   if (d.pendencia) {
     c.retidos++;
     if (fila.registrarPendencia({ entidade: d.entidade, chave: d.codigoErp, ...d.pendencia }) === 'nova') {
@@ -240,7 +244,7 @@ function substituir(ctx: ContextoMovimentos, chave: string, mudou: string[], c: 
   };
   if (!ctx.cfg.movimentos.reenviarAlterados) return pendencia('O WMS continua com a versão anterior; ajuste no WMS ou cancele e reenvie.');
 
-  const recusado = (motivo: string | null) => pendencia(`O WMS não deixou cancelar a versão anterior, e continua com ela${motivo ? ` (${motivo})` : ''}. O conector tenta de novo a cada 30 minutos.`);
+  const recusado = (motivo: string | null) => pendencia(`O WMS não deixou cancelar a versão anterior, e continua com ela. ${motivo ? `${motivo.replace(/\.?$/, '.')} ` : ''}O conector tenta de novo a cada 30 minutos.`);
   const s = fila.ultimaSubstituicao(entidade, chave);
   if (s?.estado === 'QUARENTENA') {
     // Sai da lista de recusados: quem conta a história é a pendência, com as diferenças.
@@ -248,7 +252,7 @@ function substituir(ctx: ContextoMovimentos, chave: string, mudou: string[], c: 
     return recusado(s.erro_mensagem);
   }
   if (s && !['ENVIADO', 'DESCARTADO'].includes(s.estado)) return; // cancelamento a caminho
-  if (s?.estado === 'DESCARTADO' && s.erro_codigo !== ALTERACAO_DESFEITA && fila.agora() - s.atualizado_em < ESPERA_APOS_RECUSA_MS) return recusado(s.erro_mensagem);
+  if (s?.estado === 'DESCARTADO' && ![ALTERACAO_DESFEITA, NOVA_TENTATIVA_PEDIDA].includes(s.erro_codigo ?? '') && fila.agora() - s.atualizado_em < ESPERA_APOS_RECUSA_MS) return recusado(s.erro_mensagem);
 
   const r = fila.enfileirarCancelamento({ entidade, codigoErp: chave, motivo: 'Pedido alterado no Winthor. A versão nova será enviada em seguida.', origem: cabecalho ? ORIGEM_SUBSTITUICAO_CABECALHO : ORIGEM_SUBSTITUICAO });
   if (r === 'novo') {

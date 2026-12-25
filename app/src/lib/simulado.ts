@@ -1,6 +1,6 @@
 /** Dados inventados para ver as telas no navegador: http://127.0.0.1:1421/?cenario=erro */
 import type { DadosConfiguracao, RespostaConfiguracao, RespostaTeste, ResultadoViews, SituacaoView } from './configuracao';
-import type { RespostaPendencias, StatusGeral } from './tipos';
+import type { DetalheDocumento, Documento, GrupoPendencias, StatusGeral } from './tipos';
 
 const min = 60_000;
 const agora = Date.now();
@@ -9,13 +9,13 @@ const rotina = (nome: string, titulo: string, intervaloMs: number, haMs: number,
 });
 
 const base: StatusGeral = {
-  indicador: { nivel: 'atencao', titulo: 'Com pendências', detalhe: '3 documentos precisam de atenção.' },
+  indicador: { nivel: 'atencao', titulo: 'Com pendências', detalhe: '28 registros precisam de atenção.' },
   servico: 'rodando', erro: null, versaoApp: '0.7.0', computador: 'SRV-INTEGRACAO',
   conector: {
     versao: '0.7.0', fase: 'rodando', mensagem: '', computador: 'SRV-INTEGRACAO', ambiente: 'homologacao', modo: 'normal', configuracao: '', filial: '1', movimentosAtivos: true,
     oracle: { conectado: true, versao: '19.18.0.0.0', erro: null, desde: agora - 300 * min },
     wms: { conectado: true, chaveRecusada: false, pausadoPorFalha: false },
-    fila: { aguardando: 4, emQuarentena: 1, pendencias: 2, conferenciasPendentes: 1, notasEmObservacao: 2, maisAntigaMs: 40_000 },
+    fila: { aguardando: 4, emQuarentena: 26, pendencias: 2, conferenciasPendentes: 1, notasEmObservacao: 2, maisAntigaMs: 40_000 },
     hoje: { enviados: 1284, conferidos: 212, documentos: 213, documentosConferidos: 212, ultimoEnvioEm: agora - 20_000 },
     rotinas: [
       rotina('cadastros', 'Cadastros', 15 * min, 6 * min, 21_000),
@@ -44,14 +44,59 @@ function cenario(): StatusGeral {
   }
 }
 
-const pendencias: RespostaPendencias = {
-  ok: true,
-  pendencias: [
-    { entidade: 'documento_entrada', chave: 'WTH-NFE-90311', codigo: 'LEITURA_INCOMPLETA', mensagem: 'NF 5521-1 (transação 90311): o Winthor informa 120 item(ns) e a leitura trouxe 80; não enviada. O conector lê de novo sozinho.', criado_em: agora - 4 * min },
-    { entidade: 'documento_saida', chave: 'WTH-PED-48210', codigo: 'DOCUMENTO_ALTERADO_APOS_ENVIO', mensagem: 'Itens alterados no Winthor depois de aceito pelo WMS. Itens: WTH-PROD-31: WMS 10, Winthor 7.', criado_em: agora - 42 * min },
-  ],
-  quarentena: [{ id: 7, entidade: 'documento_saida', chave: 'WTH-PED-48199', erro_codigo: 'PRODUTO_INATIVO', erro_mensagem: 'Documento recusado: 1 de 12 itens com erro. Nada foi gravado. WTH-PROD-880: PRODUTO_INATIVO', responsavel: 'cadastro_cliente', atualizado_em: agora - 90 * min }],
-};
+const pend = (codigo: string, tipo: GrupoPendencias['tipo'], titulo: string, quem: string, fazer: string, acao: GrupoPendencias['acao'], itens: [string, string | null, string, number][], total = itens.length): GrupoPendencias => ({
+  codigo, tipo, titulo, quem, fazer, acao, total,
+  itens: itens.map(([chave, numero, motivo, ha]) => ({ entidade: chave.includes('-PED-') ? 'documento_saida' : chave.includes('-NFE-') ? 'documento_entrada' : 'produto', chave, numero, codigo, motivo, desde: agora - ha * min })),
+});
+
+let grupos: GrupoPendencias[] = [
+  pend('PEDIDO_FATURADO_FORA_DO_WMS', 'documento', 'Faturado sem a versão nova no WMS', 'supervisor', 'Confira a separação e a expedição deste pedido e marque como resolvido.', 'resolver', [
+    ['WTH-PED-48133', '48133', 'O pedido foi alterado e faturado no Winthor antes de a versão nova chegar ao WMS, que está com ele cancelado. Confira a separação e a expedição deste pedido.', 171]]),
+  pend('PRODUTO_INATIVO', 'documento', 'Produto inativo no WMS', 'cadastro_cliente', 'Reative o produto ou retire do documento, e tente de novo.', 'tentar', [
+    ['WTH-PED-48199', '48199', 'Documento recusado: 1 de 12 itens com erro. Nada foi gravado. Produto 880 está inativo. Reative-o ou retire-o do documento.', 90],
+    ['WTH-PED-48204', '48204', 'Documento recusado: 2 de 7 itens com erro. Nada foi gravado. Produto 880 está inativo. Reative-o ou retire-o do documento. Produto 1207 está inativo. Reative-o ou retire-o do documento.', 61],
+    ['WTH-NFE-90288', '5498-1', 'Documento recusado: 1 de 40 itens com erro. Nada foi gravado. Produto 1207 está inativo. Reative-o ou retire-o do documento.', 55]]),
+  pend('DOCUMENTO_ALTERADO_APOS_ENVIO', 'documento', 'Alterado no Winthor depois de ir ao WMS', 'supervisor', 'Se a conferência já começou, estorne no WMS para o conector trocar a versão, ou acerte a diferença à mão.', 'tentar', [
+    ['WTH-PED-48210', '48210', 'Pedido alterado no Winthor depois de aceito pelo WMS. O WMS não deixou cancelar a versão anterior, e continua com ela. A conferência da onda #7 já começou. Estorne a conferência no WMS antes de cancelar o pedido #48210. O conector tenta de novo a cada 30 minutos. Mudou: produto 31 linha 1: WMS 10, Winthor 7.', 42]]),
+  pend('CAMPOS_OBRIGATORIOS', 'cadastro', 'Cadastro incompleto', 'cadastro_cliente', 'Complete no Winthor os campos que faltam. Depois de corrigido, o conector lê de novo e envia sozinho.', 'tentar',
+    Array.from({ length: 23 }, (_, k) => String(1015 + k * 61)).map((n, k) => [`WTH-PROD-${n}`, null, 'Falta a descrição do produto.', 2000 - k * 3])),
+];
+
+const doc = (chave: string, numero: string, parceiro: string, itens: number, grupo: Documento['situacao']['grupo'], rotulo: string, tom: Documento['situacao']['tom'], ha: number): Documento => ({
+  entidade: chave.includes('-NFE-') ? 'documento_entrada' : 'documento_saida', chave, numero, parceiro, itens, situacao: { grupo, rotulo, tom }, atualizadoEm: agora - ha * min,
+});
+const conferido = ['conferido', 'Conferido no WMS', 'success'] as const;
+const documentos: Documento[] = [
+  doc('WTH-PED-48231', '48231', 'WTH-CLI-1180', 6, 'andamento', 'Conferindo', 'info', 0.2),
+  doc('WTH-PED-48230', '48230', 'WTH-CLI-402', 18, 'andamento', 'Na fila', 'warning', 0.4),
+  doc('WTH-PED-48229', '48229', 'WTH-CLI-77', 3, ...conferido, 2),
+  doc('WTH-NFE-90317', '5530-1', 'WTH-FORN-61', 150, 'andamento', 'Em observação', 'warning', 2),
+  doc('WTH-REQ-812', '812', 'WTH-INTERNO', 4, ...conferido, 6),
+  doc('WTH-PED-48226', '48226', 'WTH-CLI-1180', 11, 'andamento', 'Reenviando', 'warning', 9),
+  doc('WTH-NFE-90311', '5521-1', 'WTH-FORN-18', 120, ...conferido, 14),
+  doc('WTH-PED-48221', '48221', 'WTH-CLI-950', 9, 'cancelado', 'Cancelado', 'neutral', 21),
+  doc('WTH-PED-48210', '48210', 'WTH-CLI-233', 12, 'atencao', 'Precisa de atenção', 'danger', 42),
+  doc('WTH-PED-48204', '48204', 'WTH-CLI-515', 7, 'atencao', 'Recusado', 'danger', 61),
+  doc('WTH-PED-48199', '48199', 'WTH-CLI-233', 12, 'atencao', 'Recusado', 'danger', 90),
+  ...Array.from({ length: 60 }, (_, k) => doc(`WTH-PED-${48198 - k}`, String(48198 - k), `WTH-CLI-${100 + ((k * 37) % 900)}`, 1 + ((k * 7) % 30), ...conferido, 95 + k * 4)),
+];
+
+function detalhe(chave: string): DetalheDocumento {
+  const d = documentos.find((x) => x.chave === chave) ?? doc(chave, chave.split('-').pop()!, 'WTH-CLI-233', 12, 'atencao', 'Precisa de atenção', 'danger', 42);
+  const t = d.atualizadoEm;
+  const inicio: DetalheDocumento['eventos'] = [
+    { em: t - 58 * min, titulo: 'Marcado como importado no Winthor', tom: 'success' }, { em: t - 58 * min, titulo: 'Conferido item a item no WMS', tom: 'success' },
+    { em: t - 58.2 * min, titulo: 'Aceito pelo WMS', tom: 'success' }, { em: t - 59 * min, titulo: 'Lido no Winthor', detalhe: `${d.itens} itens, colocado na fila`, tom: 'neutral' },
+  ];
+  return {
+    ...d,
+    eventos: chave === 'WTH-PED-48210' ? [
+      { em: t, titulo: 'Pendência aberta', tom: 'danger' },
+      { em: t - min, titulo: 'O WMS não deixou cancelar', detalhe: 'A conferência da onda #7 já começou. Estorne a conferência no WMS antes de cancelar o pedido #48210.', tom: 'warning' },
+      { em: t - 2 * min, titulo: 'Cancelamento pedido ao WMS', detalhe: 'Pedido alterado no Winthor. A versão nova será enviada em seguida.', tom: 'neutral' }, ...inicio] : inicio,
+    itensDetalhe: Array.from({ length: d.itens ?? 1 }, (_, k) => ({ produto: `WTH-PROD-${k === 0 ? 31 : k === 1 ? 31 : 40 + k * 113}`, linha: String(k + 1), quantidade: k === 0 ? 10 : k === 1 ? 2 : 1 + ((k * 5) % 24) })),
+  };
+}
 
 const oracleVazio = { servidor: '', porta: 1521, servico: '', usuario: 'LOGITRACK_CONECTOR', senha: '', connectString: '', schema: '', filial: '', modoThick: false, libDir: '' };
 const configuracao = (): RespostaConfiguracao => ({
@@ -91,7 +136,22 @@ function testar(rotina: string, corpo: { oracle?: DadosConfiguracao['oracle']; w
 export async function simular(comando: string, args?: Record<string, unknown>): Promise<unknown> {
   await new Promise((r) => setTimeout(r, 100));
   if (comando === 'obter_status') return cenario();
-  if (comando === 'obter_pendencias') return pendencias;
+  if (comando === 'obter_pendencias') return ['bom', 'vazio'].includes(new URLSearchParams(location.search).get('cenario') ?? '') ? { ok: true, grupos: [], total: 0 } : { ok: true, grupos, total: grupos.reduce((t, g) => t + g.total, 0) };
+  if (comando === 'listar_documentos') {
+    const f = args as { busca: string; tipo: string; grupo: string; limite: number };
+    const lista = documentos.filter((d) => (!f.busca || d.numero === f.busca || d.numero?.startsWith(`${f.busca}-`)) && (!f.tipo || d.chave.includes(`-${f.tipo}-`)) && (!f.grupo || d.situacao.grupo === f.grupo));
+    return { ok: true, documentos: lista.slice(0, f.limite), total: lista.length, cortado: false };
+  }
+  if (comando === 'detalhar_documento') {
+    const chave = String(args!.chave);
+    return { ok: true, documento: detalhe(chave), pendencias: grupos.map((g) => ({ ...g, itens: g.itens.filter((i) => i.chave === chave) })).filter((g) => g.itens.length).map((g) => ({ ...g, total: 1 })) };
+  }
+  if (comando === 'resolver_pendencia') {
+    const a = args!.alvo as { codigo: string };
+    grupos = grupos.filter((g) => g.codigo !== a.codigo);
+    return { ok: true, mensagem: 'Pendência resolvida.' };
+  }
+  if (comando === 'tentar_de_novo') return { ok: true, mensagem: 'Tentando de novo agora.' };
   if (comando === 'ler_configuracao') return configuracao();
   if (comando === 'testar_configuracao') return testar(String(args!.rotina), args!.corpo as Parameters<typeof testar>[1]);
   if (comando === 'salvar_material_ti') return { ok: true, pasta: 'C:\\Users\\voce\\Documents\\CORE LogiTrack - Conector Winthor' };

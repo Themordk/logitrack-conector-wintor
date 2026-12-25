@@ -8,6 +8,11 @@
 - Se o pedido volta ao que era, a troca é desfeita. Nota de entrada alterada continua virando pendência.
 - Precisa que a conexão no WMS permita reenviar pedido cancelado. `movimentos.reenviarAlterados: false` volta a só avisar.
 
+**Telas novas**
+- Documentos: busca pelo número do pedido, da requisição ou da nota, com a linha do tempo e os itens enviados.
+- Pendências: agrupadas pelo motivo, com quem resolve e o que fazer. Tentar de novo não pede mais administrador e fica registrado com o usuário do Windows.
+- As telas mostram número e código do cliente, nunca nome ou CPF/CNPJ.
+
 **Linhas do pedido**
 - Cada linha do pedido vai separada, com o seu número. Antes, o mesmo produto em duas linhas era somado.
 - A leitura de volta confere linha por linha.

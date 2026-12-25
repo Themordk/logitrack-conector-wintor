@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { ambiente, duracao, horaOuData, intervalo, juntarPendencias, nomeDocumento, situacaoRotina } from './formato';
+import { ambiente, duracao, horaOuData, intervalo, nomeRegistro, situacaoRotina } from './formato';
 import type { Rotina } from './tipos';
 
 const rotina: Rotina = { nome: 'pedidos', titulo: 'Pedidos', intervaloMs: 60_000, pausada: false, rodando: false, ultimaEm: 1, ultimaDuracaoMs: 10, ultimaOkEm: 1, erro: null };
@@ -25,14 +25,10 @@ describe('formato', () => {
     expect(ambiente({ ambiente: 'producao', modo: 'normal' })?.rotulo).toBe('Produção');
     expect(ambiente({ ambiente: null, modo: null })).toBeNull();
   });
-  it('nome do documento e lista única de pendências', () => {
-    expect(nomeDocumento('WTH-PED-123')).toBe('Pedido 123');
-    expect(nomeDocumento('OUTRO')).toBe('OUTRO');
-    const l = juntarPendencias(
-      [{ entidade: 'documento_saida', chave: 'WTH-PED-2', codigo: 'X', mensagem: 'm', criado_em: 20 }],
-      [{ id: 1, entidade: 'produto', chave: 'WTH-PROD-9', erro_codigo: 'C', erro_mensagem: null, responsavel: 'cadastro_cliente', atualizado_em: 10 }],
-    );
-    expect(l.map((x) => x.documento)).toEqual(['Produto 9', 'Pedido 2']);
-    expect(l[0]!.quem).toBe('Cadastro no Winthor');
+  it('nome do registro', () => {
+    expect(nomeRegistro('WTH-PED-123')).toBe('Pedido 123');
+    expect(nomeRegistro('WTH-NFE-9001', '5521-1')).toBe('Nota 5521-1');
+    expect(nomeRegistro('WTH-NFE-9001')).toBe('Nota da transação 9001');
+    expect(nomeRegistro('OUTRO')).toBe('OUTRO');
   });
 });

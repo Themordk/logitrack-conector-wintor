@@ -75,6 +75,7 @@ export interface Mensagem {
   conferido_em: number | null;
   /** Itens que o LogiTrack disse ter gravado na resposta do envio. */
   itens_gravados: number | null;
+  marcado_em: number | null;
   /** Falhas ocorridas com o LogiTrack comprovadamente no ar (ver marcarRetentativa). */
   falhas_no_ar: number;
   ultima_falha_em: number | null;
@@ -120,7 +121,7 @@ export interface OpcoesFila {
 /** Fila criada por um conector mais novo: não abrir (nem "recuperar") com este. */
 export class ErroVersaoFila extends Error {}
 
-const SCHEMA_VERSAO = 4;
+const SCHEMA_VERSAO = 5;
 /** Falhas com o LogiTrack no ar antes de desistir de um item que já passou do prazo. */
 const FALHAS_NO_AR_PARA_PARAR = 10;
 
@@ -130,7 +131,11 @@ const COLUNAS_V4: [string, string][] = [
   ['itens_gravados', 'INTEGER'],
   ['falhas_no_ar', 'INTEGER NOT NULL DEFAULT 0'],
   ['ultima_falha_em', 'INTEGER'],
+  // v5
+  ['marcado_em', 'INTEGER'],
 ];
+/** v5: quem deu a pendência por resolvida, e por quê. */
+const COLUNAS_PENDENCIA: [string, string][] = [['resolvido_por', 'TEXT'], ['resolvido_motivo', 'TEXT']];
 
 const DDL = `
 CREATE TABLE IF NOT EXISTS meta (chave TEXT PRIMARY KEY, valor TEXT);
@@ -253,6 +258,17 @@ CREATE TABLE IF NOT EXISTS observacao (
   PRIMARY KEY (entidade, chave)
 );
 
+-- v5: o que a tela Documentos mostra e procura (o conteúdo inteiro fica cifrado). Sem nome nem CPF/CNPJ.
+CREATE TABLE IF NOT EXISTS documento (
+  entidade TEXT NOT NULL,
+  chave    TEXT NOT NULL,
+  numero   TEXT,
+  parceiro TEXT,
+  itens    INTEGER,
+  PRIMARY KEY (entidade, chave)
+);
+CREATE INDEX IF NOT EXISTS ix_documento_numero ON documento (numero);
+
 -- Auditoria de toda ação manual (reprocessar, descartar).
 CREATE TABLE IF NOT EXISTS operacao_manual (
   id        INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -285,6 +301,9 @@ const ANTERIOR_ABERTA = `EXISTS (
 export const ORIGEM_SUBSTITUICAO = 'substituicao';
 /** Idem, quando o que mudou foi o cabeçalho (cliente, tipo ou rota). */
 export const ORIGEM_SUBSTITUICAO_CABECALHO = 'substituicao-cabecalho';
+
+/** A pessoa pediu para não esperar o prazo depois da recusa. */
+export const NOVA_TENTATIVA_PEDIDA = 'NOVA_TENTATIVA_PEDIDA';
 
 export class Fila {
   readonly db: DatabaseSync;
@@ -336,8 +355,10 @@ export class Fila {
     }
     this.transacao(() => {
       this.db.exec(DDL);
-      const existentes = new Set((this.db.prepare(`PRAGMA table_info(mensagem)`).all() as { name: string }[]).map((c) => c.name));
-      for (const [nome, tipo] of COLUNAS_V4) if (!existentes.has(nome)) this.db.exec(`ALTER TABLE mensagem ADD COLUMN ${nome} ${tipo}`);
+      for (const [tabela, colunas] of [['mensagem', COLUNAS_V4], ['pendencia', COLUNAS_PENDENCIA]] as const) {
+        const existentes = new Set((this.db.prepare(`PRAGMA table_info(${tabela})`).all() as { name: string }[]).map((c) => c.name));
+        for (const [nome, tipo] of colunas) if (!existentes.has(nome)) this.db.exec(`ALTER TABLE ${tabela} ADD COLUMN ${nome} ${tipo}`);
+      }
       this.db.prepare(`INSERT INTO meta (chave, valor) VALUES ('schema_versao', ?) ON CONFLICT (chave) DO UPDATE SET valor = excluded.valor`).run(String(SCHEMA_VERSAO));
     });
   }
@@ -928,6 +949,11 @@ export class Fila {
       .all(this.relogio(), limite).map((l) => this.aberta(l));
   }
 
+  /** O documento ficou marcado como importado no ERP. */
+  registrarMarcado(id: number): void {
+    this.sql(`UPDATE mensagem SET marcado_em = COALESCE(marcado_em, ?) WHERE id = ?`).run(this.relogio(), id);
+  }
+
   marcarPosOk(id: number): void {
     this.sql(`UPDATE mensagem SET pos_pendente = 0, pos_erro = NULL, atualizado_em = ? WHERE id = ?`).run(this.relogio(), id);
   }
@@ -1103,13 +1129,15 @@ export class Fila {
 
   registrarPendencia(p: { entidade: Entidade; chave: string; codigo: string; mensagem: string }): 'nova' | 'existente' {
     const agora = this.relogio();
-    const antes = this.sql(`SELECT resolvido_em FROM pendencia WHERE entidade = ? AND chave = ? AND codigo = ?`)
-      .get(p.entidade, p.chave, p.codigo) as { resolvido_em: number | null } | undefined;
+    const antes = this.sql(`SELECT resolvido_em, resolvido_por, mensagem FROM pendencia WHERE entidade = ? AND chave = ? AND codigo = ?`)
+      .get(p.entidade, p.chave, p.codigo) as { resolvido_em: number | null; resolvido_por: string | null; mensagem: string } | undefined;
+    // Alguém conferiu e deu por resolvida: só volta se a situação mudar.
+    if (antes?.resolvido_por && antes.mensagem === p.mensagem.slice(0, 1900)) return 'existente';
     this.sql(
         `INSERT INTO pendencia (entidade, chave, codigo, mensagem, criado_em, atualizado_em)
          VALUES (?, ?, ?, ?, ?, ?)
          ON CONFLICT (entidade, chave, codigo) DO UPDATE SET mensagem = excluded.mensagem, atualizado_em = excluded.atualizado_em,
-           resolvido_em = NULL, criado_em = CASE WHEN pendencia.resolvido_em IS NULL THEN pendencia.criado_em ELSE excluded.criado_em END`,
+           resolvido_em = NULL, resolvido_por = NULL, resolvido_motivo = NULL, criado_em = CASE WHEN pendencia.resolvido_em IS NULL THEN pendencia.criado_em ELSE excluded.criado_em END`,
       )
       .run(p.entidade, p.chave, p.codigo, p.mensagem.slice(0, 1900), agora, agora);
     return antes && antes.resolvido_em === null ? 'existente' : 'nova';
@@ -1121,6 +1149,63 @@ export class Fila {
       ? this.sql(`UPDATE pendencia SET resolvido_em = ? WHERE entidade = ? AND chave = ? AND codigo = ? AND resolvido_em IS NULL`).run(agora, entidade, chave, codigo)
       : this.sql(`UPDATE pendencia SET resolvido_em = ? WHERE entidade = ? AND chave = ? AND resolvido_em IS NULL`).run(agora, entidade, chave);
     return Number(r.changes);
+  }
+
+  /** Uma pessoa conferiu e deu por resolvida. */
+  resolverPendenciaPor(p: { entidade: string; chave: string; codigo: string; usuario: string; motivo: string }): boolean {
+    const agora = this.relogio();
+    return this.transacao(() => {
+      const n = Number(this.sql(`UPDATE pendencia SET resolvido_em = ?, resolvido_por = ?, resolvido_motivo = ? WHERE entidade = ? AND chave = ? AND codigo = ? AND resolvido_em IS NULL`)
+        .run(agora, p.usuario, p.motivo.slice(0, 500), p.entidade, p.chave, p.codigo).changes);
+      if (n) this.registrarOperacao(p.usuario, 'resolver-pendencia', { entidade: p.entidade, chave: p.chave, codigo: p.codigo, motivo: p.motivo.slice(0, 500) }, n);
+      return n > 0;
+    });
+  }
+
+  /**
+   * "Tentar de novo" da tela, para um documento: o que foi recusado volta para a fila, a
+   * conferência parada é refeita e a troca de versão recusada não espera os 30 minutos.
+   */
+  tentarDeNovo(entidade: Entidade, chave: string, usuario: string): number {
+    this.filaMudou = true;
+    const agora = this.relogio();
+    return this.transacao(() => {
+      const recusados = this.sql(
+          `UPDATE mensagem SET estado = 'PENDENTE', tentativas = 0, geracao = geracao + 1, proxima_tentativa_em = 0, primeira_falha_em = NULL,
+                  falhas_no_ar = 0, ultima_falha_em = NULL, aguardando_desde = NULL, atualizado_em = ? WHERE entidade = ? AND chave = ? AND estado = 'QUARENTENA'`,
+        ).run(agora, entidade, chave);
+      const pos = this.sql(`UPDATE mensagem SET pos_pendente = 1, pos_tentativas = 0, pos_proxima_em = 0, atualizado_em = ? WHERE entidade = ? AND chave = ? AND pos_pendente IN (1, 2)`)
+        .run(agora, entidade, chave);
+      const s = this.ultimaSubstituicao(entidade, chave);
+      if (s?.estado === 'DESCARTADO') this.sql(`UPDATE mensagem SET erro_codigo = ? WHERE id = ?`).run(NOVA_TENTATIVA_PEDIDA, s.id);
+      const n = Number(recusados.changes) + Number(pos.changes);
+      this.registrarOperacao(usuario, 'tentar-de-novo', { entidade, chave }, n);
+      return n;
+    });
+  }
+
+  /** Guarda o que a tela precisa para achar o documento (só grava quando muda). */
+  anotarDocumento(d: { entidade: Entidade; chave: string; numero?: string | null; parceiro?: string | null; itens?: number | null }): void {
+    this.sql(
+        `INSERT INTO documento (entidade, chave, numero, parceiro, itens) VALUES (?, ?, ?, ?, ?)
+         ON CONFLICT (entidade, chave) DO UPDATE SET numero = excluded.numero, parceiro = excluded.parceiro, itens = excluded.itens
+           WHERE documento.numero IS NOT excluded.numero OR documento.parceiro IS NOT excluded.parceiro OR documento.itens IS NOT excluded.itens`,
+      ).run(d.entidade, d.chave, d.numero ?? null, d.parceiro ?? null, d.itens ?? null);
+  }
+
+  /** Mensagens de um registro, da mais nova para a mais antiga. */
+  mensagensDe(entidade: Entidade, chave: string, limite: number): Mensagem[] {
+    return this.sql(`SELECT * FROM mensagem WHERE entidade = ? AND chave = ? ORDER BY id DESC LIMIT ?`).all(entidade, chave, limite).map((l) => this.aberta(l));
+  }
+
+  /** Conteúdo mais novo do documento: o que está na fila, o aceito ou o acompanhado. */
+  ultimoConteudo(entidade: Entidade, chave: string): Record<string, unknown> | undefined {
+    const l = this.sql(`SELECT payload FROM mensagem WHERE entidade = ? AND chave = ? AND operacao = 'upsert' ORDER BY id DESC LIMIT 1`).get(entidade, chave) as { payload: string } | undefined;
+    try {
+      return l ? this.json(l.payload) : this.listarAcompanhamentoDe(entidade, chave)?.payload;
+    } catch {
+      return undefined;
+    }
   }
 
   listarPendencias(f: { entidade?: string; codigo?: string; limite?: number } = {}): {

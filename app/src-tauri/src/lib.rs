@@ -25,6 +25,10 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             comandos::obter_status,
             comandos::obter_pendencias,
+            comandos::listar_documentos,
+            comandos::detalhar_documento,
+            comandos::tentar_de_novo,
+            comandos::resolver_pendencia,
             comandos::rodar_rotina,
             comandos::iniciar_servico,
             comandos::abrir_pasta_logs,
