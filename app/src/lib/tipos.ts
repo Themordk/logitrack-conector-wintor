@@ -36,6 +36,8 @@ export interface StatusConector {
   movimentosAtivos?: boolean;
   oracle?: { conectado: boolean; versao: string | null; erro: string | null; desde: number };
   wms?: { conectado: boolean; chaveRecusada: boolean; pausadoPorFalha: boolean };
+  /** Ligação deste computador com o WMS (motor/vinculo.ts). */
+  vinculo?: { situacao: 'desligado' | 'registrando' | 'ativo' | 'sem_suporte' | 'recusado'; codigo: string | null; mensagem: string | null; outroComputador: string | null; desde: number; ultimoSinalEm: number | null; versaoNova: string | null };
   fila?: { aguardando: number; emQuarentena: number; pendencias: number; conferenciasPendentes: number; notasEmObservacao: number; maisAntigaMs: number | null };
   hoje?: { enviados: number; conferidos: number; documentos: number; documentosConferidos: number; ultimoEnvioEm: number | null };
   rotinas?: Rotina[];

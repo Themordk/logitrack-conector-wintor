@@ -24,6 +24,8 @@ import { classificarErroItem, descreverErro } from '../erros.js';
 import type { Fila, Mensagem } from '../fila/fila.js';
 import type { Logger } from '../log.js';
 import { Disjuntor, LoteAdaptativo } from './controle.js';
+import { ehRecusaDeInstalacao } from '../vinculo.js';
+import { comSelo } from './selo.js';
 import { ErroTransporte, type RespostaHttp, type Transporte } from './transporte.js';
 
 /** Ação local depois que o LogiTrack aceita (ex.: marcar o pedido no Winthor). */
@@ -57,6 +59,8 @@ export interface OpcoesDespachante {
   loteAdaptativo?: LoteAdaptativo;
   /** Espera entre testes da API Key depois de um 401. */
   intervaloTesteChaveMs?: number;
+  /** O WMS recusou por causa da instalação (outro computador no lugar). */
+  aoRecusarInstalacao?: () => void;
   /** Duração da redução de concorrência depois de 429/503. */
   reducaoConcorrenciaMs?: number;
 }
@@ -99,9 +103,14 @@ export class Despachante {
   /** Algo foi aceito desde a última avaliação: dependentes podem ter sido liberados. */
   private dependenciasSujas = true;
   private concorrenciaReduzidaAte = 0;
+  /** Parado porque o WMS não reconhece este computador. Nada sai e nada é marcado no ERP. */
+  suspenso = false;
   bloqueioChave: { desde: number; proximoTesteEm: number } | null = null;
 
+  private readonly aoRecusarInstalacao: () => void;
+
   constructor(op: OpcoesDespachante) {
+    this.aoRecusarInstalacao = op.aoRecusarInstalacao ?? (() => undefined);
     this.fila = op.fila;
     this.transporte = op.transporte;
     this.log = op.log;
@@ -160,7 +169,7 @@ export class Despachante {
    * Não espera os envios terminarem (eles seguem em segundo plano).
    */
   async ciclo(): Promise<void> {
-    if (this.emCiclo) return;
+    if (this.emCiclo || this.suspenso) return;
     this.emCiclo = true;
     try {
       const agora = this.relogio();
@@ -173,7 +182,7 @@ export class Despachante {
 
       if (this.dependenciasSujas || agora - this.ultimaAvaliacaoDeps >= 2_000) this.avaliarDependencias(agora);
 
-      while (this.disjuntor.podeEnviar() && this.emVoo.size < this.limiteConcorrencia() && !this.bloqueioChave) {
+      while (this.disjuntor.podeEnviar() && this.emVoo.size < this.limiteConcorrencia() && !this.bloqueioChave && !this.suspenso) {
         const grupo = this.fila.proximoGrupo();
         if (!grupo) break;
         const def = ENTIDADES[grupo.entidade];
@@ -229,6 +238,7 @@ export class Despachante {
         continue;
       }
       if (this.posAtual) await this.posAtual;
+      if (this.suspenso) return;
       const haEnvio = !this.bloqueioChave && this.disjuntor.podeEnviar() && this.fila.proximoGrupo() !== null;
       const haPos = this.fila.posPendentes(1).length > 0;
       if (!haEnvio && !haPos) return;
@@ -283,7 +293,9 @@ export class Despachante {
     const legiveis: Mensagem[] = [];
     for (const m of lote) {
       try {
-        itens.push(JSON.parse(m.payload ?? 'null') as Record<string, unknown>);
+        const item = JSON.parse(m.payload ?? 'null') as Record<string, unknown>;
+        // Feito na hora do envio, com o que vai sair: o WMS refaz a conta e recusa se não bater.
+        itens.push(def.tipo === 'documento' ? comSelo(item) : item);
         legiveis.push(m);
       } catch {
         // Uma linha estragada no disco não pode segurar o lote. Descartada, a próxima leitura
@@ -429,7 +441,8 @@ export class Despachante {
       : '';
     const texto = [textoErro(res.error ?? res.message) || `status ${status}`, detalhes].filter(Boolean).join(' | ');
     const codigo = classificarErroItem(status, texto, typeof res.code === 'string' ? res.code : undefined);
-    if (descreverErro(codigo).transitorio) {
+    // Selo diferente pode ter sido no caminho: tenta mais uma vez antes de parar.
+    if (descreverErro(codigo).transitorio || (codigo === 'SELO_DIFERENTE' && m.erro_codigo !== codigo)) {
       this.contadores.itensRetentativa++;
       this.fila.marcarRetentativa(m.id, { codigo, mensagem: texto, http: 207, requestId });
     } else {
@@ -448,6 +461,13 @@ export class Despachante {
     const codigoErro = String(resp.corpo?.error?.code ?? '');
     const msgErro = String(resp.corpo?.error?.message ?? resp.texto.slice(0, 300));
 
+    if (ehRecusaDeInstalacao(resp)) {
+      this.fila.devolverSemContar(ids);
+      this.suspenso = true;
+      this.log.warn('envio.instalacao_recusada', { codigo: codigoErro, mensagem: msgErro });
+      this.aoRecusarInstalacao();
+      return true;
+    }
     if (resp.status === 401) {
       this.fila.devolverSemContar(ids);
       this.bloquearChave(msgErro);
@@ -555,6 +575,7 @@ export class Despachante {
       this.falhaTransitoria([m], { codigo: tempo ? 'TEMPO_ESGOTADO' : 'REDE_INDISPONIVEL', mensagem: (e as Error).message, requestId }, m.entidade);
       return;
     }
+    if (ehRecusaDeInstalacao(resp)) return void this.tratarFalhaGeral(resp, [m], m.entidade, requestId);
     const codigo = String(resp.corpo?.error?.code ?? '');
     const d = resp.corpo?.data ?? {};
     const enviado = (statusResposta: string, aviso: string | null = null) => {
@@ -628,6 +649,7 @@ export class Despachante {
       this.falhaTransitoria([m], { codigo: tempo ? 'TEMPO_ESGOTADO' : 'REDE_INDISPONIVEL', mensagem: (e as Error).message, requestId }, m.entidade);
       return;
     }
+    if (ehRecusaDeInstalacao(resp)) return void this.tratarFalhaGeral(resp, [m], m.entidade, requestId);
     const rid = (resp.corpo?.metadata?.request_id as string | undefined) ?? null;
     const codigo = String(resp.corpo?.error?.code ?? resp.corpo?.data?.codigo ?? '');
     const status = String(resp.corpo?.data?.status ?? '');

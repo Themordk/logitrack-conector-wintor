@@ -20,7 +20,7 @@ import { VERSAO_CONECTOR } from '../motor/versao.js';
 import { executarDiagnostico } from '../winthor/diagnostico.js';
 import { lerConciliacao, planilhaConciliacao } from '../winthor/conciliacao-tela.js';
 import { emPalavras, orientar } from '../winthor/orientacoes.js';
-import { agruparPendencias, tentarDeNovo } from '../winthor/pendencias.js';
+import { agruparPendencias, rotinasDe, tentarDeNovo } from '../winthor/pendencias.js';
 import { tarefasWinthor, tiposConciliacao } from '../winthor/leitores/tarefas.js';
 import { montarConector, type Conector, type OpcoesMontagem } from '../winthor/montagem.js';
 import { executarEmProcesso, type ExecutarPedido } from './assistente.js';
@@ -133,10 +133,11 @@ export async function hospedar(op: OpcoesHospedeiro): Promise<Hospedeiro> {
       movimentosAtivos: conector.cfg.movimentos.ativo,
       oracle: conector.situacaoOracle(),
       wms: {
-        conectado: !d.bloqueioChave && d.disjuntor.estado === 'FECHADO',
+        conectado: !d.bloqueioChave && !d.suspenso && d.disjuntor.estado === 'FECHADO',
         chaveRecusada: d.bloqueioChave !== null,
         pausadoPorFalha: d.disjuntor.estado !== 'FECHADO',
       },
+      vinculo: conector.vinculo(),
       fila: {
         aguardando: soma(['PENDENTE', 'AGUARDANDO_DEP', 'RETENTATIVA', 'ENVIANDO']),
         emQuarentena: soma(['QUARENTENA']),
@@ -215,9 +216,7 @@ export async function hospedar(op: OpcoesHospedeiro): Promise<Hospedeiro> {
         if (!(entidade && f.chave) && !f.codigo) return recusa(400, 'FILTRO_VAZIO', 'Escolha o que tentar de novo.');
         const r = tentarDeNovo(c.fila, { ...f, entidade: entidade as Entidade | undefined, usuario: texto(corpo.usuario) ?? 'não informado' });
         // Lê agora, em vez de esperar o próximo ciclo.
-        if (r.entidades.has('documento_saida')) for (const n of ['pedidos', 'situacao-pedidos']) c.rodarRotina(n);
-        if (r.entidades.has('nota_saida')) c.rodarRotina('nota-saida');
-        if (r.entidades.has('documento_entrada')) c.rodarRotina('nf-entrada');
+        for (const n of rotinasDe(r.entidades)) c.rodarRotina(n);
         return { ok: true, total: r.total, mensagem: r.total === 0 ? 'Nada para tentar de novo.' : r.total === 1 ? 'Tentando de novo agora.' : `Tentando de novo ${r.total} registros.` };
       }),
     },
@@ -234,6 +233,7 @@ export async function hospedar(op: OpcoesHospedeiro): Promise<Hospedeiro> {
       executar: comConector((c, corpo) => {
         const r = c.rodarRotina(texto(corpo.rotina) ?? '');
         if (r === 'inexistente') return recusa(404, 'ROTINA_INEXISTENTE', 'Rotina não encontrada.');
+        if (r === 'bloqueado') return recusa(409, 'COMPUTADOR_INATIVO', 'Este computador não está ativo no WMS. Veja o motivo no Painel.');
         if (r === 'sem_oracle') return recusa(409, 'ORACLE_INDISPONIVEL', 'O Oracle do Winthor não está respondendo agora.');
         return { ok: true, mensagem: r === 'rodando' ? 'Esta leitura já está rodando.' : 'Leitura iniciada.' };
       }),
@@ -276,6 +276,7 @@ export async function hospedar(op: OpcoesHospedeiro): Promise<Hospedeiro> {
     caminhoConfig: op.caminhoConfig, log: op.log, executar: op.executarPedido ?? executarEmProcesso(),
     aoAplicar(nova, usuario, mudancas) {
       conector?.fila.registrarOperacao(usuario, 'alterar-configuracao', { ambiente: nova.ambiente, modo: nova.modo, esquema: nova.oracle.schema, filial: nova.oracle.filial, mudancas });
+      conector?.esquecerRegistro();
       if (modoOracle !== null && modoOracle !== modoDe(nova)) return true;
       void reiniciar();
       return false;

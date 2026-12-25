@@ -51,6 +51,13 @@ pub fn calcular(servico: SituacaoServico, conector: Option<&Value>) -> Indicador
     if c["wms"]["chaveRecusada"].as_bool() == Some(true) {
         return ind(Nivel::Erro, "Chave recusada", "O WMS recusou a chave de API deste conector. Confira a chave na tela Integração ERP.");
     }
+    if c["vinculo"]["situacao"].as_str() == Some("recusado") {
+        return if c["vinculo"]["codigo"].as_str() == Some("INSTALACAO_DESATIVADA") {
+            ind(Nivel::Erro, "Desativado no WMS", "Este conector foi desativado no WMS. Nada é lido nem enviado.")
+        } else {
+            ind(Nivel::Erro, "Outro computador", "O conector desta empresa roda em outro computador. Este não lê nem envia.")
+        };
+    }
     if c["oracle"]["conectado"].as_bool() == Some(false) {
         let erro = c["oracle"]["erro"].as_str().unwrap_or("");
         return if erro.is_empty() {
@@ -128,6 +135,8 @@ mod testes {
         assert_eq!(calc(&v).titulo, "Sem o WMS");
         v["oracle"] = json!({ "conectado": false, "erro": "sem resposta" });
         assert_eq!(calc(&v).titulo, "Sem o Winthor");
+        v["vinculo"] = json!({ "situacao": "recusado", "codigo": "INSTALACAO_ATIVA" });
+        assert_eq!(calc(&v).titulo, "Outro computador");
         v["wms"]["chaveRecusada"] = json!(true);
         assert_eq!(calc(&v).titulo, "Chave recusada");
         v["fase"] = json!("aguardando_configuracao");

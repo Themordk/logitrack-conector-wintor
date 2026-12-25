@@ -47,6 +47,23 @@ export function agruparPendencias(fila: Fila, porGrupo: number, so?: { entidade:
   return { grupos: lista, total: lista.reduce((s, g) => s + g.total, 0) };
 }
 
+/** Leituras que trazem de novo o que foi mandado tentar, sem esperar o próximo ciclo. */
+export function rotinasDe(entidades: Set<Entidade>): string[] {
+  return [
+    ...(entidades.has('documento_saida') ? ['pedidos', 'situacao-pedidos'] : []),
+    ...(entidades.has('nota_saida') ? ['nota-saida'] : []),
+    ...(entidades.has('documento_entrada') ? ['nf-entrada'] : []),
+  ];
+}
+
+/** Pendências abertas de um documento, pelo código ou pelo número que a pessoa vê. */
+export function pendenciasDoDocumento(fila: Fila, documento: string): { entidade: Entidade; chave: string }[] {
+  return fila.db.prepare(
+    `SELECT DISTINCT x.entidade, x.chave FROM (${ABERTAS}) x LEFT JOIN documento d ON d.entidade = x.entidade AND d.chave = x.chave
+      WHERE x.chave = ? OR d.numero = ? LIMIT 20`,
+  ).all(documento, documento) as { entidade: Entidade; chave: string }[];
+}
+
 /** Tenta de novo um documento ou todos os de um motivo. Devolve as entidades mexidas. */
 export function tentarDeNovo(fila: Fila, f: { entidade?: Entidade; chave?: string; codigo?: string; tipo?: string; usuario: string }): { total: number; entidades: Set<Entidade> } {
   const alvos = f.chave && f.entidade

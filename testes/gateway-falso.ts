@@ -8,6 +8,7 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import { randomUUID } from 'node:crypto';
 import type { AddressInfo } from 'node:net';
+import { calcularSelo } from '../motor/envio/selo.js';
 
 export interface Falha {
   status: number;
@@ -60,6 +61,18 @@ export interface DocumentoWms {
   itens: { codigo_erp_produto: string; quantidade: number; codigo_erp?: string | null }[];
 }
 
+/** Como integracao_conector_* no banco do WMS (uma instalação ativa por empresa). */
+export interface ConectorFalso {
+  ativa: { numero: string; computador: string } | null;
+  desativadas: Set<string>;
+  trocaLiberada: boolean;
+  acoes: { id: string; tipo: string; rotina?: string; documento?: string; expira_em?: string }[];
+  sinais: any[];
+  resultados: { id: string; resultado: string; detalhe: string }[];
+  versao: string | null;
+}
+export const conectorFalso = (): ConectorFalso => ({ ativa: null, desativadas: new Set(), trocaLiberada: false, acoes: [], sinais: [], resultados: [], versao: null });
+
 export class GatewayFalso {
   private servidor!: Server;
   url = '';
@@ -111,6 +124,10 @@ export class GatewayFalso {
   antesDoEstoque: ((porLista: boolean) => void) | null = null;
   /** Registros por página nas listas (o WMS real aceita até 500). */
   paginaMaxima = 500;
+  /** null = WMS sem as rotas do conector (versão antiga). */
+  conector: ConectorFalso | null = null;
+  /** Estraga os itens recebidos, como se algo mudasse no caminho (quantas vezes). */
+  estragarItens = 0;
   /** Produtos inativos no WMS (documento que os cita é recusado inteiro, como na v13). */
   produtosInativos = new Set<string>();
 
@@ -141,7 +158,7 @@ export class GatewayFalso {
   }
 
   posts(): Chamada[] {
-    return this.chamadas.filter((c) => c.metodo === 'POST');
+    return this.chamadas.filter((c) => c.metodo === 'POST' && !c.caminho.startsWith('/connector/'));
   }
 
   gravado(entidade: string, codigo: string): boolean {
@@ -151,6 +168,35 @@ export class GatewayFalso {
   private responder(res: ServerResponse, status: number, corpo: unknown, cab: Record<string, string> = {}): void {
     res.writeHead(status, { 'content-type': 'application/json', ...cab });
     res.end(JSON.stringify(corpo));
+  }
+
+  private recusaInstalacao(numero: string): unknown {
+    const c = this.conector!;
+    const erro = (code: string) => ({ success: false, error: { code, message: `Recusado: ${code}`, details: c.ativa ? { computador: c.ativa.computador } : undefined } });
+    if (!numero) return erro('INSTALACAO_OBRIGATORIA');
+    if (c.ativa?.numero === numero) return null;
+    if (c.desativadas.has(numero)) return erro('INSTALACAO_DESATIVADA');
+    return erro(c.ativa ? 'INSTALACAO_SUBSTITUIDA' : 'INSTALACAO_NAO_REGISTRADA');
+  }
+
+  private rotaConector(res: ServerResponse, caminho: string, b: any, numero: string): void {
+    const c = this.conector;
+    if (!c) return this.responder(res, 404, { success: false, error: { code: 'ROUTE_NOT_FOUND', message: 'rota' } });
+    if (caminho === '/connector/versao') return this.responder(res, 200, { success: true, data: { versao: c.versao } });
+    if (caminho === '/connector/instalacao') {
+      if (c.ativa && c.ativa.numero !== b.instalacao_id && !c.trocaLiberada) {
+        return this.responder(res, 409, { success: false, error: { code: 'INSTALACAO_ATIVA', message: `O conector desta empresa já roda no computador ${c.ativa.computador}.`, details: { computador: c.ativa.computador } } });
+      }
+      c.ativa = { numero: b.instalacao_id, computador: b.computador };
+      c.trocaLiberada = false;
+      c.desativadas.delete(b.instalacao_id);
+      return this.responder(res, 200, { success: true, data: { instalacao_id: b.instalacao_id, computador: b.computador } });
+    }
+    const recusa = this.recusaInstalacao(numero);
+    if (recusa) return this.responder(res, 409, recusa);
+    c.sinais.push(b);
+    for (const r of b.acoes_concluidas ?? []) { c.resultados.push(r); c.acoes = c.acoes.filter((a) => a.id !== r.id); }
+    this.responder(res, 200, { success: true, data: { ok: true, proximo_sinal_s: 60, acoes: c.acoes } });
   }
 
   private async atender(req: IncomingMessage, res: ServerResponse): Promise<void> {
@@ -166,6 +212,11 @@ export class GatewayFalso {
     }
     if (req.headers['x-api-key'] !== this.apiKey) {
       return this.responder(res, 401, { success: false, error: { code: 'AUTH_INVALID', message: 'x-api-key invalida.' } });
+    }
+    if (caminho.startsWith('/connector/')) return this.rotaConector(res, caminho, corpo, String(req.headers['x-instalacao-id'] ?? ''));
+    if (this.conector && req.method !== 'GET') {
+      const r = this.recusaInstalacao(String(req.headers['x-instalacao-id'] ?? ''));
+      if (r) return this.responder(res, 409, r);
     }
     if (req.method === 'GET') {
       const partesGet = caminho.split('/').filter(Boolean);
@@ -257,6 +308,12 @@ export class GatewayFalso {
             return { codigo_erp: it.codigo_erp, ...extra, status: 'error', code: 'ITEMS_INVALID',
               error: `Documento ${it.codigo_erp} recusado: ${inativos.length} de ${(it.itens ?? []).length} item(ns) com erro. Nada foi gravado.`,
               details: inativos.map((i: any) => ({ produto_codigo_erp: i.produto_codigo_erp, codigo: 'PRODUTO_INATIVO' })) };
+          }
+          // O WMS refaz a conta com o que recebeu.
+          if (this.estragarItens > 0) { this.estragarItens--; it.itens = it.itens.slice(0, -1); }
+          if (it.selo && calcularSelo(it.itens).codigo !== it.selo.codigo) {
+            errors++;
+            return { codigo_erp: it.codigo_erp, ...extra, status: 'error', code: 'SELO_DIFERENTE', error: `Documento ${it.codigo_erp} recusado: os itens recebidos não conferem com o selo. Nada foi gravado.` };
           }
           const docs = this.documentos.get(entidade) ?? new Map<string, DocumentoWms>();
           this.documentos.set(entidade, docs);
