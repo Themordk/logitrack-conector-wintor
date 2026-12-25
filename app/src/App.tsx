@@ -2,12 +2,14 @@ import { useCallback, useEffect, useState } from 'react';
 import { Aviso, type AvisoDados } from '@/components/Aviso';
 import { conector } from '@/lib/conector';
 import type { StatusGeral } from '@/lib/tipos';
+import { Assistente } from '@/telas/Assistente';
 import { Painel } from '@/telas/Painel';
-import { TelaConfigurar } from '@/telas/TelaConfigurar';
 import { TelaServico } from '@/telas/TelaServico';
 
 export default function App() {
   const [status, setStatus] = useState<StatusGeral | null>(null);
+  const [configurando, setConfigurando] = useState(false);
+  const [subindoAte, setSubindoAte] = useState(0);
   const [aviso, setAviso] = useState<AvisoDados | null>(null);
   const fecharAviso = useCallback(() => setAviso(null), []);
   const atualizar = useCallback(() => { conector.status().then(setStatus).catch(() => undefined); }, []);
@@ -28,11 +30,21 @@ export default function App() {
     );
   }
   const c = status.conector;
+  const fase = c?.fase;
+  // Depois de salvar, o serviço leva alguns segundos para subir com a configuração nova.
+  const subindo = fase !== 'rodando' && Date.now() < subindoAte;
+  // Uma vez aberto, o assistente só fecha por quem está usando: o serviço reiniciando não apaga o que foi digitado.
+  if (!configurando && !subindo && (fase === 'aguardando_configuracao' || fase === 'erro')) setConfigurando(true);
   return (
     <>
-      {!c || c.fase === 'iniciando' ? <TelaServico status={status} aoAtualizar={atualizar} />
-        : c.fase !== 'rodando' ? <TelaConfigurar status={status} />
-        : <Painel status={status} avisar={setAviso} aoAtualizar={atualizar} />}
+      {configurando ? (
+        <Assistente
+          status={status} avisar={setAviso}
+          aoSalvar={() => { setSubindoAte(Date.now() + 15_000); setConfigurando(false); atualizar(); }}
+          aoFechar={fase === 'rodando' ? () => setConfigurando(false) : undefined}
+        />
+      ) : !c || fase !== 'rodando' ? <TelaServico status={status} aoAtualizar={atualizar} />
+        : <Painel status={status} avisar={setAviso} aoAtualizar={atualizar} aoConfigurar={() => setConfigurando(true)} />}
       <Aviso aviso={aviso} aoFechar={fecharAviso} />
     </>
   );

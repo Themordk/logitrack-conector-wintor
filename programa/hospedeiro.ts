@@ -20,6 +20,8 @@ import { VERSAO_CONECTOR } from '../motor/versao.js';
 import { executarDiagnostico } from '../winthor/diagnostico.js';
 import { tarefasWinthor } from '../winthor/leitores/tarefas.js';
 import { montarConector, type Conector, type OpcoesMontagem } from '../winthor/montagem.js';
+import { executarEmProcesso, type ExecutarPedido } from './assistente.js';
+import { rotasConfiguracao } from './configuracao.js';
 import { liberarLeitura } from './instalacao.js';
 
 export type Fase = 'aguardando_configuracao' | 'iniciando' | 'rodando' | 'erro';
@@ -40,7 +42,11 @@ export interface OpcoesHospedeiro {
   log: Logger;
   montagem?: OpcoesMontagem;
   novaTentativaMs?: number;
+  /** Testes do assistente (padrão: num processo separado). */
+  executarPedido?: ExecutarPedido;
 }
+
+const modoDe = (c: ConfigConector): string => (c.oracle.modoThick ? `thick:${c.oracle.libDir ?? ''}` : 'thin');
 
 const texto = (v: unknown): string | undefined => (typeof v === 'string' && v.trim() !== '' ? v.trim() : undefined);
 
@@ -56,6 +62,8 @@ export async function hospedar(op: OpcoesHospedeiro): Promise<Hospedeiro> {
   let cfg: ConfigConector | null = null;
   let conector: Conector | null = null;
   let parado = false;
+  /** O driver do Oracle só aceita um modo por processo: trocar exige reiniciar o serviço. */
+  let modoOracle: string | null = null;
   let timer: NodeJS.Timeout | null = null;
   let trocando: Promise<void> = Promise.resolve();
   const iniciadoEm = Date.now();
@@ -76,6 +84,7 @@ export async function hospedar(op: OpcoesHospedeiro): Promise<Hospedeiro> {
           fase = 'aguardando_configuracao';
           mensagem = 'Falta informar a senha do Oracle e a chave de API do WMS.';
         } else {
+          modoOracle ??= modoDe(cfg);
           conector = montarConector(cfg, { console: false, tarefas: tarefasWinthor(cfg), ...op.montagem });
           conector.iniciar();
           fase = 'rodando';
@@ -208,6 +217,16 @@ export async function hospedar(op: OpcoesHospedeiro): Promise<Hospedeiro> {
       },
     },
   };
+
+  Object.assign(rotas, rotasConfiguracao({
+    caminhoConfig: op.caminhoConfig, log: op.log, executar: op.executarPedido ?? executarEmProcesso(),
+    aoAplicar(nova, usuario) {
+      conector?.fila.registrarOperacao(usuario, 'alterar-configuracao', { ambiente: nova.ambiente, modo: nova.modo, esquema: nova.oracle.schema, filial: nova.oracle.filial });
+      if (modoOracle !== null && modoOracle !== modoDe(nova)) return true;
+      void reiniciar();
+      return false;
+    },
+  }));
 
   const comum = obterToken(caminhoToken(op.pasta));
   const admin = obterToken(caminhoTokenAdmin(op.pasta));

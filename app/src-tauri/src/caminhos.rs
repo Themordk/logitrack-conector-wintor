@@ -23,6 +23,12 @@ pub fn arquivo_token() -> PathBuf {
     pasta_dados().join("api-token")
 }
 
+/// O programa do serviço, ao lado do aplicativo instalado.
+pub fn programa_servico() -> Option<PathBuf> {
+    let exe = std::env::current_exe().ok()?.parent()?.join("servico").join("conector.exe");
+    exe.exists().then_some(exe)
+}
+
 pub fn pasta_logs() -> PathBuf {
     pasta_dados().join("logs")
 }

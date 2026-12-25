@@ -73,16 +73,46 @@ if ($aclToken -notmatch 'BUILTIN\\Users') { Falhar "o aplicativo não consegue l
 if ($aclAdmin -match 'BUILTIN\\Users|Everyone') { Falhar "código de administrador aberto a todos: $aclAdmin" }
 if (((icacls (Join-Path $dados 'config')) -join ' ') -match 'BUILTIN\\Users') { Falhar 'a pasta config está aberta a todos' }
 
-# ---------- 2. Segredos gravados pelo administrador, lidos pela conta do serviço ----------
-Write-Host '== Configurar'
-"senha-de-teste`nchave-de-teste" | & $exe configurar
-if ($LASTEXITCODE -ne 0) { Falhar 'configurar falhou' }
+# ---------- 2. Assistente: a tela testa e prepara, o administrador confirma ----------
+Write-Host '== Configurar pela interface local, como o aplicativo faz'
+function Pedir([string]$rota, $corpo) {
+  $t = (Get-Content -Raw $token).Trim()
+  $json = ConvertTo-Json $corpo -Depth 6 -Compress
+  $r = Invoke-WebRequest -UseBasicParsing -SkipHttpErrorCheck -Method Post -Uri "http://127.0.0.1:17895/v1/configuracao/$rota" -Headers @{ 'X-LT-Token' = $t } -Body $json -ContentType 'application/json' -TimeoutSec 150
+  return $r.Content | ConvertFrom-Json
+}
+function Salvar($dados) {
+  $r = Pedir 'preparar' @{ dados = $dados }
+  if (-not $r.ok) { Falhar "o serviço não aceitou a configuração: $($r.mensagem)" }
+  & $exe confirmar-configuracao --id $r.id
+  if ($LASTEXITCODE -ne 0) { Falhar 'a confirmação do administrador falhou' }
+}
+$ora = @{ servidor = '127.0.0.1'; porta = 1; servico = 'NADA'; usuario = 'LOGITRACK_CONECTOR'; senha = 'senha-de-teste'; schema = 'WINTHOR'; filial = '1'; modoThick = $false; libDir = '' }
+$dadosTela = @{ oracle = $ora; wms = @{ ambiente = 'homologacao'; urlBase = 'http://127.0.0.1:9'; chave = 'chave-de-teste'; proxy = '' }; modo = 'normal'; fuso = 'America/Sao_Paulo' }
+$r = Pedir 'testar-oracle' @{ oracle = $ora }
+Write-Host "Teste do Oracle: $($r.resultado.codigo) · $($r.resultado.mensagem)"
+if ($r.resultado.codigo -ne 'SERVIDOR') { Falhar "o teste do Oracle deveria dizer que o servidor não respondeu: $(ConvertTo-Json $r -Depth 5)" }
+if (-not (Pedir 'scripts' @{ esquema = 'WINTHOR'; filial = '1' }).ok) { Falhar 'os scripts do banco não foram gerados' }
+Salvar $dadosTela
+if (Select-String -Path (Join-Path $dados 'logs\*.log'), $config -Pattern 'senha-de-teste|chave-de-teste' -Quiet) { Falhar 'senha ou chave em texto aberto' }
 $s = Esperar { param($s) $s.fase -eq 'rodando' } 'conector rodando com os segredos'
 Write-Host "Rodando: ambiente $($s.ambiente), Oracle conectado: $($s.oracle.conectado)"
 $fila = Join-Path $dados 'dados\fila.db'
 if (-not (Test-Path $fila)) { Falhar 'a fila não foi criada' }
 Esperar { param($s) $s.ultimaCopiaEm } 'cópia da fila' | Out-Null
 if (-not (Get-ChildItem (Join-Path $dados 'copias') -Filter 'fila-*.db')) { Falhar 'a cópia da fila não foi criada' }
+
+Write-Host '== Trocar o modo do Oracle reinicia o serviço sozinho'
+$antes = (Status).iniciadoEm
+$ora.senha = ''; $dadosTela.wms.chave = ''
+$ora.modoThick = $true; $ora.libDir = 'C:\oracle\nao-existe'
+if ((Pedir 'testar-oracle' @{ oracle = $ora }).codigo -ne 'PASTA_NAO_LIBERADA') { Falhar 'a pasta do Instant Client foi usada sem administrador' }
+Salvar $dadosTela
+Esperar { param($s) $s.fase -eq 'rodando' -and $s.iniciadoEm -ne $antes } 'reiniciar no modo Instant Client' | Out-Null
+$ora.modoThick = $false; $ora.libDir = ''
+$antes = (Status).iniciadoEm
+Salvar $dadosTela
+Esperar { param($s) $s.fase -eq 'rodando' -and $s.iniciadoEm -ne $antes } 'voltar ao modo direto' | Out-Null
 
 # ---------- 3. Queda do processo e reinício do serviço ----------
 Write-Host '== Processo derrubado'

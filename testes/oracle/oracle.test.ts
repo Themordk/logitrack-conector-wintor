@@ -16,6 +16,8 @@ import { lerCadastros } from '../../winthor/leitores/cadastros.js';
 import { criarPosDocumento } from '../../winthor/leitores/marcacao.js';
 import { acompanharPedidos, lerNfEntrada, lerPedidos } from '../../winthor/leitores/movimentos.js';
 import { FonteOracle } from '../../winthor/oracle/fonte.js';
+import { testarOracle, testarViews } from '../../programa/assistente.js';
+import { VIEWS } from '../../winthor/oracle/views.js';
 import { GatewayFalso } from '../gateway-falso.js';
 import { aplicarScripts, comandos, CONEXAO, criarWinthorFicticio, ESQUEMA, FILIAL, inserir, script, SENHA_CONECTOR } from './banco.js';
 
@@ -103,6 +105,46 @@ test('diagnóstico: views, colunas e permissões conferem com o usuário do cone
   const ruins = itens.filter((i) => ['Oracle', 'Views', 'LogiTrack'].includes(i.grupo) && i.situacao !== 'OK');
   assert.deepEqual(ruins, []);
   assert.equal(itens.filter((i) => i.grupo === 'Views').length, 11);
+});
+
+test('assistente: conecta, acha o esquema, confere as views e aponta o campo e a view que faltam', async () => {
+  const [servidor, porta, servico] = CONEXAO.split(/[:/]/) as [string, string, string];
+  const dados = { servidor, porta: Number(porta), servico, usuario: 'LOGITRACK_CONECTOR', senha: '', modoThick: false, libDir: '' };
+  const errada = await testarOracle(dados, 'senha-errada');
+  assert.equal(errada.codigo, 'SENHA', errada.mensagem);
+  const semServico = await testarOracle({ ...dados, servico: 'NAOEXISTE' }, SENHA_CONECTOR);
+  assert.equal(semServico.codigo, 'SERVICO', semServico.mensagem);
+  const r = await testarOracle(dados, SENHA_CONECTOR);
+  assert.equal(r.conectado, true, r.mensagem);
+  assert.deepEqual(r.esquemas!.map((e) => [e.nome, e.temViews]), [[ESQUEMA, true]]);
+
+  const inteiras = await testarViews(cfg.oracle, SENHA_CONECTOR);
+  assert.deepEqual(inteiras.views.filter((v) => v.situacao !== 'ok' || v.extrasFaltando.length), []);
+  assert.equal(inteiras.filialDasViews, FILIAL);
+  assert.equal(inteiras.podeMarcar, true, inteiras.mensagemMarcacao);
+
+  // A TI recriou uma view sem um campo, com outro do tipo errado, e tirou a permissão de outra.
+  const rotas = (await linhas(`SELECT text FROM all_views WHERE owner = '${ESQUEMA}' AND view_name = 'WMS_CLT_ROTAS'`))[0]!.TEXT;
+  const notas = (await linhas(`SELECT text FROM all_views WHERE owner = '${ESQUEMA}' AND view_name = 'WMS_CLT_NFENT'`))[0]!.TEXT;
+  const campos = VIEWS.find((v) => v.nome === 'WMS_CLT_NFENT')!;
+  const outros = [...Object.keys(campos.campos), ...Object.keys(campos.extras)].filter((c) => !['DATA_ENTRADA', 'DATA_EMISSAO'].includes(c));
+  try {
+    await dba.execute(`CREATE OR REPLACE VIEW ${ESQUEMA}.WMS_CLT_ROTAS AS SELECT codigo_erp, codrota, descricao FROM (${rotas})`);
+    await dba.execute(`CREATE OR REPLACE VIEW ${ESQUEMA}.WMS_CLT_NFENT AS SELECT ${outros.join(', ')}, data_emissao, TO_CHAR(data_entrada) AS data_entrada FROM (${notas})`);
+    await dba.execute(`REVOKE SELECT ON ${ESQUEMA}.WMS_CLT_GRUPOS FROM logitrack_conector`);
+    const c = await testarViews(cfg.oracle, SENHA_CONECTOR);
+    const v = (n: string) => c.views.find((x) => x.nome === `WMS_CLT_${n}`)!;
+    assert.equal(c.pronta, false);
+    assert.deepEqual(v('ROTAS').campos.map((x) => [x.nome, x.problema]), [['ATIVO', 'falta']]);
+    assert.deepEqual(v('NFENT').campos.map((x) => [x.nome, x.problema]), [['DATA_ENTRADA', 'tipo']]);
+    assert.equal(v('GRUPOS').situacao, 'falta');
+    assert.equal(c.views.filter((x) => x.situacao === 'ok').length, 8);
+  } finally {
+    await dba.execute(`CREATE OR REPLACE VIEW ${ESQUEMA}.WMS_CLT_ROTAS AS ${rotas}`);
+    await dba.execute(`CREATE OR REPLACE VIEW ${ESQUEMA}.WMS_CLT_NFENT AS ${notas}`);
+    await dba.execute(`GRANT SELECT ON ${ESQUEMA}.WMS_CLT_GRUPOS TO logitrack_conector`);
+  }
+  assert.equal((await testarViews(cfg.oracle, SENHA_CONECTOR)).pronta, true);
 });
 
 test('cadastros: tudo do Winthor chega ao WMS, com caixa e cidade', async () => {

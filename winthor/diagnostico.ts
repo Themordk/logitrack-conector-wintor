@@ -13,7 +13,8 @@ import { Fila } from '../motor/fila/fila.js';
 import { situacaoFuso } from '../motor/fuso.js';
 import { loggerSilencioso } from '../motor/log.js';
 import { FonteOracle, type FonteDados } from './oracle/fonte.js';
-import { VIEWS } from './oracle/views.js';
+import { conferirViews } from './conferencia-views.js';
+import { explicarErroOracle } from './oracle/erros.js';
 
 export type Situacao = 'OK' | 'AVISO' | 'FALHA';
 
@@ -148,32 +149,15 @@ export async function executarDiagnostico(cfg: ConfigConector, dep: Dependencias
 
     if (fonte) {
       try {
-        const colunas = await fonte.consultar<{ TABLE_NAME: string; COLUMN_NAME: string }>(
-          `SELECT table_name, column_name FROM all_tab_columns WHERE owner = :owner AND table_name LIKE 'WMS\\_CLT\\_%' ESCAPE '\\'`,
-          { owner: cfg.oracle.schema },
-        );
-        const porView = new Map<string, Set<string>>();
-        for (const c of colunas) {
-          if (!porView.has(c.TABLE_NAME)) porView.set(c.TABLE_NAME, new Set());
-          porView.get(c.TABLE_NAME)!.add(c.COLUMN_NAME);
+        const c = await conferirViews(fonte, cfg.oracle.schema);
+        for (const v of c.views) {
+          const lenta = v.situacao === 'ok' && (v.ms ?? 0) > 10_000;
+          const dica = v.situacao === 'falta' || v.situacao === 'campos' ? ' Aplique o script 02_views_wms_clt.sql.' : '';
+          add('Views', v.nome, v.situacao !== 'ok' ? 'FALHA' : lenta || v.extrasFaltando.length ? 'AVISO' : 'OK',
+            v.mensagem + dica + (v.extrasFaltando.length ? ` Sem uso hoje e ausentes: ${v.extrasFaltando.join(', ')}.` : ''), v.ms);
         }
-        for (const v of VIEWS) {
-          const existentes = porView.get(v.nome);
-          if (!existentes) {
-            add('Views', v.nome, 'FALHA', `View não encontrada em ${cfg.oracle.schema}. Aplique o script 02_views_wms_clt.sql.`);
-            continue;
-          }
-          const faltando = v.colunas.filter((c) => !existentes.has(c));
-          if (faltando.length) {
-            add('Views', v.nome, 'FALHA', `Colunas ausentes: ${faltando.join(', ')}. A view foi alterada; reaplique o script 02.`);
-            continue;
-          }
-          try {
-            const [, ms] = await cronometrar(() => fonte!.consultar(`SELECT * FROM ${cfg.oracle.schema}.${v.nome} WHERE ${v.teste}`, {}, 1));
-            add('Views', v.nome, ms > 10_000 ? 'AVISO' : 'OK', ms > 10_000 ? `Respondeu, mas devagar (${ms} ms). Verifique o plano de execução com o DBA.` : 'Responde', ms);
-          } catch (e) {
-            add('Views', v.nome, 'FALHA', explicarErroOracle((e as Error).message));
-          }
+        if (c.filialDasViews && c.filialDasViews !== cfg.oracle.filial) {
+          add('Views', 'Filial das views', 'FALHA', `As views foram criadas para a filial ${c.filialDasViews}, e a configuração usa a ${cfg.oracle.filial}.`);
         }
       } catch (e) {
         add('Views', 'Leitura do dicionário', 'FALHA', explicarErroOracle((e as Error).message));
@@ -227,7 +211,9 @@ export async function executarDiagnostico(cfg: ConfigConector, dep: Dependencias
         `Sem resposta de ${cfg.api.urlBase}: ${(e as Error).message}. Verifique a saída para a internet (porta 443) e se há proxy.`);
     }
 
-    if (segredos) {
+    if (segredos && !segredos.apiKey) {
+      add('LogiTrack', 'API Key', cfg.modo === 'simulacao' ? 'AVISO' : 'FALHA', 'Ainda não informada. Em simulação o conector funciona sem ela; para enviar ao WMS, ela é obrigatória.');
+    } else if (segredos) {
       try {
         const r = await transporte.enviar({ metodo: 'GET', caminho: CAMINHO_TESTE_CHAVE, timeoutMs: 15_000 });
         if (r.status === 200) add('LogiTrack', 'API Key', 'OK', 'Aceita pelo LogiTrack.', r.duracaoMs);
@@ -248,26 +234,7 @@ export async function executarDiagnostico(cfg: ConfigConector, dep: Dependencias
     .map((x) => x.i);
 }
 
-/** Traduz os erros Oracle mais comuns para uma ação. */
-export function explicarErroOracle(msg: string): string {
-  const dicas: [RegExp, string][] = [
-    [/ORA-01017/, 'Usuário ou senha do Oracle incorretos.'],
-    [/ORA-12541|ECONNREFUSED|NJS-503/, 'Servidor Oracle não respondeu na porta informada (listener desligado ou firewall).'],
-    [/ORA-12514|NJS-518/, 'Nome do serviço (connectString) não existe neste servidor Oracle.'],
-    [/ORA-00942/, 'Tabela ou view não existe, ou o usuário não tem permissão de leitura.'],
-    [/ORA-01031/, 'O usuário não tem a permissão necessária.'],
-    [/ORA-00904/, 'Coluna inexistente na view (a view foi alterada).'],
-    [/NJS-116/, 'O banco autentica pelo formato antigo de senha do Oracle 10g (parâmetro sec_case_sensitive_logon = FALSE, comum em bancos do Winthor), que o modo Thin do driver não aceita. Solução: modo Thick — instale o Oracle Instant Client 19 e configure "oracle.modoThick": true e "oracle.libDir". Não altere o parâmetro do banco sem validar com o Winthor.'],
-    [/DPI-1047/, 'Oracle Instant Client não carregou. Confira se "oracle.libDir" aponta para a pasta com o oci.dll e se o Microsoft Visual C++ Redistributable (x64, 2015-2022) está instalado.'],
-    [/DPI-1072/, 'Versão do Oracle Instant Client não suportada. Use o Instant Client 19 ou mais novo.'],
-    [/NJS-077|NJS-090|initOracleClient/i, 'O modo Thick precisa ser ativado antes da primeira conexão e só uma vez por processo; reinicie o conector.'],
-    [/NJS-138|NJS-533/, 'Este banco exige o modo Thick do driver. Configure "oracle.modoThick" e "oracle.libDir" (Instant Client).'],
-    [/ENOTFOUND|EAI_AGAIN/, 'Nome do servidor Oracle não encontrado (DNS).'],
-    [/DPI-1080|NJS-123|ORA-03156|timeout/i, 'O banco demorou demais para responder.'],
-  ];
-  const dica = dicas.find(([re]) => re.test(msg))?.[1];
-  return dica ? `${dica} (${msg.split('\n')[0]})` : msg.split('\n')[0] ?? msg;
-}
+export { explicarErroOracle };
 
 export function formatarDiagnostico(itens: ItemDiagnostico[]): string {
   const icone: Record<Situacao, string> = { OK: '[ OK  ]', AVISO: '[AVISO]', FALHA: '[FALHA]' };

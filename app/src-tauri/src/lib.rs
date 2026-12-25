@@ -29,6 +29,11 @@ pub fn run() {
             comandos::iniciar_servico,
             comandos::abrir_pasta_logs,
             comandos::exportar_diagnostico,
+            comandos::ler_configuracao,
+            comandos::testar_configuracao,
+            comandos::salvar_configuracao,
+            comandos::liberar_instant_client,
+            comandos::salvar_material_ti,
         ])
         .on_window_event(|janela, evento| {
             if let WindowEvent::CloseRequested { api, .. } = evento {

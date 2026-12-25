@@ -1,6 +1,6 @@
 {
   "name": "conector-winthor",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "description": "CORE LogiTrack - Conector Winthor: leva e traz dados entre o Winthor (Oracle) e o WMS CORE LogiTrack.",
   "private": true,
   "type": "module",

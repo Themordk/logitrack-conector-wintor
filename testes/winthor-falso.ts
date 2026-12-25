@@ -1,4 +1,5 @@
 /** Winthor falso: as views WMS_CLT_* e a marcação do pedido, em memória. */
+import { VIEWS } from '../winthor/oracle/views.js';
 import type { EstadoPedidoWinthor, FonteDados, Linha, ResultadoMarcacao } from '../winthor/oracle/fonte.js';
 
 export interface ItemW { codprod: number; qt: number; pvenda?: number }
@@ -16,6 +17,16 @@ export interface PedidoW {
   rota?: string | null;
 }
 export interface NfW { numtransent: number; numnota: number; serie?: string; codfornec: number; codoper: string; qtdCodoper?: number; cancelada?: boolean; itens: ItemW[] }
+
+/** Resposta do dicionário do Oracle com as views completas; `semColunas`: 'VIEW.CAMPO' ou 'VIEW'. */
+export function colunasDasViews(semColunas: string[] = [], tipos: Record<string, string> = {}): Linha[] {
+  return VIEWS.filter((v) => !semColunas.includes(v.nome)).flatMap((v) => [...Object.keys(v.campos), ...Object.keys(v.extras)]
+    .filter((c) => !semColunas.includes(`${v.nome}.${c}`))
+    .map((c) => {
+      const t = v.tipos?.[c];
+      return { TABLE_NAME: v.nome, COLUMN_NAME: c, DATA_TYPE: tipos[`${v.nome}.${c}`] ?? (t === 'numero' ? 'NUMBER' : t === 'data' ? 'DATE' : 'VARCHAR2') };
+    }));
+}
 
 export class WinthorFalso implements FonteDados {
   pedidos = new Map<string, PedidoW>();
@@ -53,6 +64,7 @@ export class WinthorFalso implements FonteDados {
   }
 
   async consultar<T extends Linha = Linha>(sql: string, b: Record<string, unknown> = {}): Promise<T[]> {
+    if (/all_tab_columns/.test(sql)) return colunasDasViews() as T[];
     const view = /FROM\s+\w+\.(WMS_CLT_\w+)/i.exec(sql)?.[1]?.toUpperCase() ?? '';
     this.consultas.push(view);
     const todos = [...this.pedidos.values()];

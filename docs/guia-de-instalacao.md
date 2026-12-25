@@ -1,6 +1,6 @@
-# Guia de instalação do Conector Winthor (0.5, teste)
+# Guia de instalação do Conector Winthor (0.6, teste)
 
-Para quem está implantando. O assistente dentro do aplicativo chega na 0.6; nesta versão, a configuração é um arquivo.
+Para quem está implantando. A configuração é feita no próprio aplicativo.
 
 ## Antes de começar
 
@@ -13,16 +13,11 @@ Para quem está implantando. O assistente dentro do aplicativo chega na 0.6; nes
 
 Execute o instalador como administrador. O Windows pode mostrar um aviso, porque o instalador ainda não tem assinatura digital: clique em **Mais informações › Executar assim mesmo**.
 
-Se houver uma instalação manual da 0.4 em uma pasta `LogiTrack` ou `conector` na raiz do disco, a configuração, os segredos e a fila são importados, e a antiga é desativada. Feche a antiga antes. Nesse caso, vá direto para o passo 4.
+Se houver uma instalação manual da 0.4 em uma pasta `LogiTrack` ou `conector` na raiz do disco, a configuração, os segredos e a fila são importados, e a antiga é desativada. Feche a antiga antes. Nesse caso, a configuração já vem preenchida.
 
 ## 2. Preparar o banco do Winthor
 
-No Prompt de Comando, como administrador:
-
-```bat
-cd "C:\Program Files\CORE LogiTrack - Conector Winthor\servico"
-conector gerar-sql --esquema NOME_DO_ESQUEMA --filial 1 --pasta C:\scripts-winthor
-```
+Abra o aplicativo. No primeiro uso, ele mostra o assistente de configuração. Se o usuário e as views ainda não existem, informe o esquema e a filial em **Ainda não tem o usuário e as views?** e clique em **Salvar scripts**. Os arquivos vão para a pasta Documentos.
 
 O responsável pelo banco aplica, nesta ordem:
 
@@ -32,48 +27,32 @@ O responsável pelo banco aplica, nesta ordem:
 
 Os scripts `03` e `05` são conferências, só de leitura, para validar os dados com o cliente.
 
-## 3. Configurar
+## 3. Configurar no aplicativo
 
-Copie `conector.exemplo.json` (na pasta `servico`) para:
+1. **Banco de dados:** servidor, porta, nome do serviço, usuário e senha. Clique em **Testar conexão**.
+2. **Views do Winthor:** o aplicativo confere cada view e cada campo. Se algo faltar, clique em **Salvar arquivos para a TI**, mande à TI ou ao suporte do Winthor e, depois do ajuste, clique em **Conferir de novo**.
+3. **WMS:** ambiente, endereço e chave de API. Sem a chave, dá para salvar em simulação e completar depois.
+4. **O que enviar:** comece em **Simulação**, que lê tudo e não envia nada. Pedidos e notas ficam desligados até a data combinada. Os intervalos de leitura são editáveis.
+5. **Conferir e salvar:** o Windows pede permissão de administrador, e o conector começa a rodar.
 
-```
-C:\ProgramData\CORE LogiTrack\Conector Winthor\config\conector.json
-```
+Para mudar depois, use o botão **Configurações** no painel.
 
-Preencha pelo menos:
+## Views incompletas
 
-| Campo | O que é |
-| --- | --- |
-| `ambiente` | `homologacao` ou `producao` |
-| `modo` | `simulacao` para começar: lê tudo e não envia nada |
-| `fuso` | Fuso da filial, por exemplo `America/Sao_Paulo` ou `America/Manaus` |
-| `api.urlBase` | Endereço da API do WMS |
-| `oracle.connectString` | `servidor:1521/servico` |
-| `oracle.schema` e `oracle.filial` | Dono das tabelas do Winthor e código da filial |
-| `movimentos.ativo` e `movimentos.dataCorte` | Pedidos e notas. Deixe desligado até a data combinada |
-
-Depois, grave a senha do Oracle e a chave de API. Nada do que for digitado aparece na tela:
-
-```bat
-conector configurar
-```
-
-## 4. Conferir
-
-```bat
-conector diagnostico
-```
-
-Cada item sai como OK, AVISO ou FALHA, com a orientação. O serviço percebe a configuração em até 30 segundos, e o aplicativo ao lado do relógio mostra a situação. Mudou a configuração com o serviço já rodando? Reinicie o serviço.
+A leitura que depende de uma view incompleta fica parada, com o motivo no painel, e volta sozinha quando a view é corrigida. As outras leituras continuam.
 
 ## Erros comuns
 
-| Mensagem | O que fazer |
+| O que aparece | O que fazer |
 | --- | --- |
-| `NJS-116` | O banco usa senha no formato antigo. Instale o Oracle Instant Client 19 (64 bits), e configure `oracle.modoThick: true` e `oracle.libDir` com a pasta que tem o `oci.dll` |
-| `ORA-12541` ou `ECONNREFUSED` | O servidor não respondeu na porta 1521: firewall ou banco parado |
-| Chave recusada (401) | Confira a chave no WMS e rode `conector configurar` de novo |
-| Pedido que chega com a data errada | Confira `fuso` na configuração |
+| Formato antigo de senha (`NJS-116`) | Instale o Oracle Instant Client 19 de 64 bits e marque **Usar o Oracle Instant Client** no assistente |
+| O servidor não respondeu | Confira o endereço, a porta 1521 e o firewall |
+| O WMS recusou a chave | Confira se a chave foi copiada inteira, se está ativa e se é do mesmo ambiente |
+| Pedido com a data errada | Confira o fuso da filial em Configurações |
+
+## Pela linha de comando
+
+Os comandos continuam disponíveis para o suporte, na pasta `servico` do programa: `conector diagnostico`, `conector status`, `conector gerar-sql` e `conector configurar`.
 
 ## Onde ficam os arquivos
 

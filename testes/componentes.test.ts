@@ -13,7 +13,7 @@ import { Disjuntor, LoteAdaptativo } from '../motor/envio/controle.js';
 import { chaveIdempotencia } from '../motor/envio/despachante.js';
 import { executarDiagnostico, explicarErroOracle } from '../winthor/diagnostico.js';
 import type { FonteDados } from '../winthor/oracle/fonte.js';
-import { VIEWS } from '../winthor/oracle/views.js';
+import { colunasDasViews } from './winthor-falso.js';
 import { GatewayFalso } from './gateway-falso.js';
 import { HttpTransporte } from '../motor/envio/transporte.js';
 
@@ -214,7 +214,7 @@ function oracleFalso(opcoes: { semColuna?: string; semUpdate?: boolean } = {}): 
   return {
     async consultar<T>(sql: string): Promise<T[]> {
       if (/all_tab_columns/i.test(sql)) {
-        return VIEWS.flatMap((v) => v.colunas.filter((c) => !(v.nome === 'WMS_CLT_PEDIDOS' && c === opcoes.semColuna)).map((c) => ({ TABLE_NAME: v.nome, COLUMN_NAME: c }))) as unknown as T[];
+        return colunasDasViews(opcoes.semColuna ? [`WMS_CLT_PEDIDOS.${opcoes.semColuna}`] : []) as T[];
       }
       return [];
     },

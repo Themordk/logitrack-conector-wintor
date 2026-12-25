@@ -9,7 +9,7 @@ import { duracao, horaOuData, intervalo, juntarPendencias, numero, situacaoRotin
 import type { StatusConector, StatusGeral } from '@/lib/tipos';
 
 /** Responde em poucos segundos: está funcionando? o que já foi? o que precisa de mim? */
-export function Painel({ status, avisar, aoAtualizar }: { status: StatusGeral; avisar: (a: AvisoDados) => void; aoAtualizar: () => void }) {
+export function Painel({ status, avisar, aoAtualizar, aoConfigurar }: { status: StatusGeral; avisar: (a: AvisoDados) => void; aoAtualizar: () => void; aoConfigurar: () => void }) {
   const c = status.conector!;
   const [lendo, setLendo] = useState<string | null>(null);
   const [exportando, setExportando] = useState(false);
@@ -41,7 +41,7 @@ export function Painel({ status, avisar, aoAtualizar }: { status: StatusGeral; a
 
   return (
     <div className="flex h-full flex-col">
-      <Cabecalho status={status} />
+      <Cabecalho status={status} acoes={<Button size="sm" variant="outline" onClick={aoConfigurar}>Configurações</Button>} />
       <main className="flex-1 space-y-6 overflow-auto px-6 py-6">
         <div className="grid grid-cols-2 gap-4">
           <Ligacao nome="Winthor" {...situacaoOracle(c)} />

@@ -1,5 +1,18 @@
 # Histórico de versões
 
+## 0.6.0 · em teste
+
+**Configuração dentro do aplicativo**
+- No primeiro uso, o aplicativo abre um assistente: banco de dados, views do Winthor, WMS, o que enviar e salvar. Não é mais preciso editar arquivo nem usar o Prompt.
+- A conexão com o Oracle é testada na hora, com a conta do serviço, e o erro vem explicado. Aceita nome do serviço ou SID, e indica quando o banco exige o Instant Client.
+- Conferência das views campo a campo: mostra a view que não existe, o campo que falta, para que ele serve e o que veio com o tipo errado. Um botão salva o relatório e os scripts preenchidos para mandar à TI.
+- Botão Configurações no painel, com os intervalos de leitura editáveis. Salvar pede administrador do Windows e fica registrado.
+
+**Integridade e segurança**
+- Leitura que depende de uma view incompleta não acontece: a rotina para e diz o que falta. As outras seguem.
+- A senha e a chave salvas nunca voltam para a tela e não são reaproveitadas em outro servidor, usuário ou endereço.
+- Trocar o WMS, o esquema ou a filial começa uma fila nova; a anterior fica guardada.
+
 ## 0.5.0 · em teste
 
 Primeira versão instalável. Substitui a instalação manual da 0.4.

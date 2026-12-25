@@ -1,6 +1,7 @@
 /** Ponte com o Rust. Fora do aplicativo (navegador, desenvolvimento), usa dados inventados. */
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
+import type { DadosConfiguracao, RespostaConfiguracao, RespostaTeste, ResultadoOracle, ResultadoViews, ResultadoWms } from './configuracao';
 import type { RespostaAcao, RespostaPendencias, StatusGeral } from './tipos';
 
 const noAplicativo = '__TAURI_INTERNALS__' in window;
@@ -18,6 +19,13 @@ export const conector = {
   rodarRotina: (rotina: string) => chamar<RespostaAcao>('rodar_rotina', { rotina }),
   iniciarServico: () => chamar<RespostaAcao>('iniciar_servico'),
   abrirLogs: () => chamar<void>('abrir_pasta_logs'),
+  lerConfiguracao: () => chamar<RespostaConfiguracao>('ler_configuracao'),
+  testarOracle: (oracle: DadosConfiguracao['oracle']) => chamar<RespostaTeste<ResultadoOracle>>('testar_configuracao', { rotina: 'testar-oracle', corpo: { oracle } }),
+  conferirViews: (oracle: DadosConfiguracao['oracle']) => chamar<RespostaTeste<ResultadoViews>>('testar_configuracao', { rotina: 'conferir-views', corpo: { oracle } }),
+  testarWms: (wms: DadosConfiguracao['wms']) => chamar<RespostaTeste<ResultadoWms>>('testar_configuracao', { rotina: 'testar-wms', corpo: { wms } }),
+  liberarInstantClient: (pasta: string) => chamar<RespostaAcao>('liberar_instant_client', { pasta }),
+  salvarConfiguracao: (dados: DadosConfiguracao) => chamar<RespostaAcao>('salvar_configuracao', { dados }),
+  salvarMaterialTi: (relatorio: string | null, esquema: string, filial: string) => chamar<RespostaAcao>('salvar_material_ti', { relatorio, esquema, filial }),
   exportarDiagnostico: () => chamar<RespostaAcao & { arquivo?: string }>('exportar_diagnostico'),
 };
 

@@ -30,9 +30,10 @@ import type { Fila } from '../motor/fila/fila.js';
 import { abrirFilaCifrada } from '../motor/servico.js';
 import { criarLogger, loggerSilencioso } from '../motor/log.js';
 import { aplicarFuso } from '../motor/fuso.js';
-import { caminhoConfig, caminhoToken, pastaDados } from '../motor/caminhos.js';
+import { caminhoConfig, caminhoToken, caminhoTokenAdmin, pastaDados } from '../motor/caminhos.js';
 import { montarConector } from '../winthor/montagem.js';
 import { gerarScripts } from '../winthor/sql.js';
+import { comandoTeste } from './assistente.js';
 import { autoteste } from './autoteste.js';
 import { hospedar } from './hospedeiro.js';
 import { importarInstalacaoAntiga } from './importacao.js';
@@ -204,6 +205,37 @@ async function cmdStatus(op: Opcoes): Promise<number> {
     if (r.fila) console.log(`Fila: ${r.fila.aguardando} aguardando · ${r.fila.emQuarentena} em quarentena · ${r.fila.pendencias} pendências`);
     if (r.rotinas) console.table(r.rotinas.map((x: any) => ({ rotina: x.titulo, pausada: x.pausada, erro: x.erro ?? '' })));
   }
+  return 0;
+}
+
+/** Aberto pelo aplicativo com permissão de administrador: aplica o que foi preenchido na tela. */
+async function cmdConfirmarConfiguracao(op: Opcoes): Promise<number> {
+  const pasta = texto(op, 'pasta') ?? pastaDados();
+  const id = texto(op, 'id') ?? '';
+  if (!/^[a-f0-9]{32}$/.test(id)) {
+    console.error('Use a tela Configurações do aplicativo.');
+    return 2;
+  }
+  let porta = PORTA_API_LOCAL;
+  try {
+    porta = Number(texto(op, 'porta') ?? carregarConfig(caminhoDaConfig(op)).apiLocal.porta);
+  } catch {
+    // ainda sem configuração: porta padrão
+  }
+  const token = readFileSync(caminhoTokenAdmin(pasta), 'utf8').trim();
+  const r = (await (await fetch(`http://127.0.0.1:${porta}/v1/configuracao/aplicar`, {
+    method: 'POST', headers: { 'x-lt-token': token, 'content-type': 'application/json' },
+    body: JSON.stringify({ id, usuario: userInfo().username }), signal: AbortSignal.timeout(60_000),
+  })).json()) as { ok: boolean; codigo?: string; mensagem?: string; reiniciarServico?: boolean };
+  if (!r.ok) {
+    console.error(r.mensagem);
+    return r.codigo === 'RASCUNHO_VENCIDO' ? 4 : 1;
+  }
+  if (r.reiniciarServico) {
+    pararServico();
+    iniciarServico();
+  }
+  console.log(r.mensagem);
   return 0;
 }
 
@@ -600,6 +632,8 @@ async function principal(): Promise<number> {
     case 'pendencias': return cmdPendencias(op);
     case 'marcacoes': return cmdMarcacoes(op);
     case 'status': return cmdStatus(op);
+    case 'assistente-teste': return comandoTeste();
+    case 'confirmar-configuracao': return cmdConfirmarConfiguracao(op);
     case 'autoteste': return cmdAutoteste(op);
     case 'gerar-sql': return cmdGerarSql(op);
     case 'importar-04': return cmdImportar(op);

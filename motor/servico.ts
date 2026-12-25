@@ -7,7 +7,7 @@
  * Se o Oracle estiver fora do ar na inicialização (ex.: servidor reiniciou antes do banco),
  * o serviço NÃO para: continua enviando o que já está na fila e tenta o Oracle a cada minuto.
  */
-import type { ConfigConector } from './config.js';
+import { ErroConfig, type ConfigConector } from './config.js';
 import { criarCifra } from './cifra.js';
 import { chaveDaFila, lerSegredos } from './cofre.js';
 import type { Entidade } from './contrato.js';
@@ -129,6 +129,7 @@ export function montarConector<F extends FonteErp>(cfg: ConfigConector, op: Opco
   let aberta: AberturaFila;
   try {
     segredos = lerSegredos(cfg.segredos.arquivo);
+    if (cfg.modo !== 'simulacao' && !segredos.apiKey.trim()) throw new ErroConfig(['Falta a chave de API do WMS. Sem ela, o conector só funciona em simulação.']);
     aberta = abrirFilaCifrada(cfg, log);
   } catch (e) {
     liberarTrava();

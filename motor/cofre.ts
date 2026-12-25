@@ -303,5 +303,6 @@ export function abrirCofre(arquivo: string, op: OpcoesCofre = {}): string {
 
 function validarSegredos(s: Segredos): void {
   if (!s || typeof s.oracleSenha !== 'string' || s.oracleSenha === '') throw new Error('Senha do Oracle ausente.');
-  if (typeof s.apiKey !== 'string' || s.apiKey.trim() === '') throw new Error('API Key ausente.');
+  // Pode estar vazia: em simulação nada é enviado. Quem envia de verdade confere (servico.ts).
+  if (typeof s.apiKey !== 'string') throw new Error('API Key ausente.');
 }
