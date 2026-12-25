@@ -4,7 +4,7 @@
 
    POR QUE ESTE SCRIPT (recomendado antes do go-live, não obrigatório)
    Segurança: o conector passa a usar um usuário que só consegue LER as
-   14 views WMS_CLT_* e MARCAR o pedido como importado (LOCALIZACAOPEDIDO
+   15 views WMS_CLT_* e MARCAR o pedido como importado (LOCALIZACAOPEDIDO
    e DTWMS), em vez do SYSTEM, que pode alterar qualquer coisa do banco.
    O perfil próprio evita que a senha expire e pare o conector.
 
@@ -81,6 +81,7 @@ GRANT SELECT ON {{esquema}}.wms_clt_pedidos_item     TO logitrack_conector;
 GRANT SELECT ON {{esquema}}.wms_clt_pedidos_situacao TO logitrack_conector;
 GRANT SELECT ON {{esquema}}.wms_clt_estoque          TO logitrack_conector;
 GRANT SELECT ON {{esquema}}.wms_clt_nfsaida          TO logitrack_conector;
+GRANT SELECT ON {{esquema}}.wms_clt_versao           TO logitrack_conector;
 
 -- Marcação do pedido importado: UPDATE só nas duas colunas.
 GRANT UPDATE (localizacaopedido, dtwms) ON {{esquema}}.pcpedc TO logitrack_conector;

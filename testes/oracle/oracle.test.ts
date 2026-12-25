@@ -106,7 +106,7 @@ test('diagnóstico: views, colunas e permissões conferem com o usuário do cone
   const itens = await executarDiagnostico(cfg, { lerSegredos: () => ({ oracleSenha: SENHA_CONECTOR, apiKey: gw.apiKey }), criarTransporte: () => new HttpTransporte(gw.url, gw.apiKey, 5_000, null) });
   const ruins = itens.filter((i) => ['Oracle', 'Views', 'LogiTrack'].includes(i.grupo) && i.situacao !== 'OK');
   assert.deepEqual(ruins, []);
-  assert.equal(itens.filter((i) => i.grupo === 'Views').length, 14);
+  assert.equal(itens.filter((i) => i.grupo === 'Views').length, 15);
 });
 
 test('assistente: conecta, acha o esquema, confere as views e aponta o campo e a view que faltam', async () => {
@@ -197,6 +197,23 @@ test('nota de 1.200 itens, com linhas repetidas: igual nos dois sistemas', async
   assert.equal(w.size, PRODUTOS);
   assert.equal(w.get('WTH-PROD-1'), 5);
   assert.ok(fila.ultimaMensagem('documento_entrada', 'WTH-NFE-500')!.conferido_em);
+
+  // Sem mudança, os 1.200 itens não são lidos de novo; mudou uma quantidade, são.
+  const lidas = async () => {
+    const sqls: string[] = [];
+    const espia = new Proxy(fonte, { get: (o, k) => {
+      const v = Reflect.get(o, k);
+      if (typeof v !== 'function') return v;
+      return (...a: unknown[]) => (k === 'naMesmaFoto' ? v.call(o, (l: { consultar: (s: string, b: unknown) => unknown }) => (a[0] as (x: unknown) => unknown)({ consultar: (s: string, b: unknown) => { sqls.push(s); return l.consultar(s, b); } })) : (typeof a[0] === 'string' && sqls.push(a[0]), v.apply(o, a)));
+    } });
+    await lerNfEntrada({ ...ctx(), oracle: espia as typeof fonte });
+    return sqls.filter((s) => s.includes('NFENT_ITEM')).length > 0;
+  };
+  await lidas();
+  assert.equal(await lidas(), false);
+  await dba.execute(`UPDATE ${ESQUEMA}.PCMOV SET QT = QT + 1 WHERE NUMTRANSENT = 500 AND CODPROD = 7`);
+  await dba.commit();
+  assert.equal(await lidas(), true);
 });
 
 test('mesma foto: item gravado por outra pessoa no meio da leitura não aparece pela metade', async () => {

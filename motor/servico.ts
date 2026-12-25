@@ -120,6 +120,12 @@ const META_COPIA = 'ultima_copia';
 const metaUltima = (rotina: string) => `ultima_vez_${rotina}`;
 const metaDiaria = (rotina: string) => `ultimo_dia_${rotina}`;
 const horaDe = (d: Date) => `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+/** Aceita horário que passa da meia-noite (ex.: 20:00 às 05:00). */
+export function dentroDoExpediente(e: ConfigConector['expediente'], agora: Date): boolean {
+  if (!e.ativo) return true;
+  const h = horaDe(agora);
+  return e.inicio < e.fim ? h >= e.inicio && h < e.fim : h >= e.inicio || h < e.fim;
+}
 const diaDe = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 
 /** Abre a fila cifrada deste computador (recupera da cópia se estiver estragada). */
@@ -285,6 +291,12 @@ export function montarConector<F extends FonteErp>(cfg: ConfigConector, op: Opco
     }
   };
 
+  /** Fora do horário de trabalho, a rotina só roda depois do intervalo maior. */
+  const noIntervalo = (r: Rotina) => {
+    if (!dentroDoExpediente(cfg.expediente, new Date()) && r.ultimaEm !== null && Date.now() - r.ultimaEm < cfg.expediente.intervaloForaMin * 60_000) return;
+    disparar(r);
+  };
+
   // ---------------------------------------------------------------- manutenção
 
   const copiar = () => {
@@ -338,7 +350,7 @@ export function montarConector<F extends FonteErp>(cfg: ConfigConector, op: Opco
       manutencao();
       timers.push(setInterval(manutencao, 3_600_000));
       despachante.iniciar();
-      for (const r of rotinas.values()) if (!r.horario) timers.push(setInterval(() => disparar(r), r.intervaloMs));
+      for (const r of rotinas.values()) if (!r.horario) timers.push(setInterval(() => noIntervalo(r), r.intervaloMs));
       conferirHorarios();
       timers.push(setInterval(conferirHorarios, op.intervaloHorariosMs ?? 30_000));
       if (op.usarOracle !== false) void conectarOracle();

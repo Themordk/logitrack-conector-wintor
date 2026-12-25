@@ -4,12 +4,13 @@ import { Cabecalho, Rodape } from '@/components/Cabecalho';
 import { Navegacao, type Aba } from '@/components/Navegacao';
 import { Button } from '@/components/ui/button';
 import { conector } from '@/lib/conector';
-import type { StatusGeral } from '@/lib/tipos';
+import type { RespostaDiagnostico, StatusGeral } from '@/lib/tipos';
 import { Assistente } from '@/telas/Assistente';
 import { Conciliacao } from '@/telas/Conciliacao';
 import { Detalhe, Documentos, FILTRO_INICIAL } from '@/telas/Documentos';
 import { Painel } from '@/telas/Painel';
 import { Pendencias } from '@/telas/Pendencias';
+import { Suporte } from '@/telas/Suporte';
 import { TelaServico } from '@/telas/TelaServico';
 
 export default function App() {
@@ -56,17 +57,19 @@ export default function App() {
   );
 }
 
-/** O conector rodando: Painel, Documentos (lista e detalhe), Pendências e Conciliação. */
+/** O conector rodando: Painel, Documentos (lista e detalhe), Pendências, Conciliação e Suporte. */
 function Telas({ status, avisar, aoAtualizar, aoConfigurar }: { status: StatusGeral; avisar: (a: AvisoDados) => void; aoAtualizar: () => void; aoConfigurar: () => void }) {
   const [aba, setAba] = useState<Aba>('painel');
   const [filtro, setFiltro] = useState(FILTRO_INICIAL);
   const [aberto, setAberto] = useState<{ entidade: string; chave: string; de: Aba } | null>(null);
+  // Fica guardado ao trocar de tela: o diagnóstico demora.
+  const [diagnostico, setDiagnostico] = useState<{ em: number; r: RespostaDiagnostico } | null>(null);
   const corpo = useRef<HTMLElement>(null);
   const fila = status.conector?.fila;
   const total = (fila?.pendencias ?? 0) + (fila?.emQuarentena ?? 0);
   const abrir = (d: { entidade: string; chave: string }) => setAberto({ entidade: d.entidade, chave: d.chave, de: aba });
   useEffect(() => { corpo.current?.scrollTo(0, 0); }, [aba, aberto]);
-  const voltarPara = { painel: 'Painel', documentos: 'Documentos', pendencias: 'Pendências', conciliacao: 'Conciliação' };
+  const voltarPara = { painel: 'Painel', documentos: 'Documentos', pendencias: 'Pendências', conciliacao: 'Conciliação', suporte: 'Suporte' };
   return (
     <div className="flex h-full flex-col">
       <Cabecalho status={status} acoes={<Button size="sm" variant="outline" onClick={aoConfigurar}>Configurações</Button>} />
@@ -77,6 +80,7 @@ function Telas({ status, avisar, aoAtualizar, aoConfigurar }: { status: StatusGe
             {aberto ? <Detalhe alvo={aberto} voltarPara={voltarPara[aberto.de]} avisar={avisar} aoVoltar={() => setAberto(null)} aoAtualizar={aoAtualizar} />
               : aba === 'documentos' ? <Documentos filtro={filtro} aoFiltrar={setFiltro} aoAbrir={abrir} movimentosAtivos={status.conector?.movimentosAtivos ?? false} />
               : aba === 'conciliacao' ? <Conciliacao rotina={status.conector?.rotinas?.find((x) => x.nome === 'conciliacao')} oracleConectado={status.conector?.oracle?.conectado ?? false} avisar={avisar} aoAbrir={abrir} aoAtualizar={aoAtualizar} aoConfigurar={aoConfigurar} />
+              : aba === 'suporte' ? <Suporte status={status} diagnostico={diagnostico} aoDiagnosticar={setDiagnostico} avisar={avisar} />
               : <Pendencias total={total} avisar={avisar} aoAbrir={abrir} aoAtualizar={aoAtualizar} />}
           </main>
           <Rodape status={status} />

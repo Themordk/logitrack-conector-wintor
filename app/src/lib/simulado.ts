@@ -129,7 +129,7 @@ const configuracao = (): RespostaConfiguracao => ({
   ok: true, existe: false, temSenha: false, temChave: false, urlProducao: 'https://wms.exemplo/integration-gateway', instantClient: [],
   dados: {
     oracle: oracleVazio, wms: { ambiente: 'producao', urlBase: 'https://wms.exemplo/integration-gateway', chave: '', proxy: '' }, modo: 'simulacao', fuso: 'America/Fortaleza',
-    movimentos: { ativo: false, dataCorte: '', intervaloPedidosSeg: 60, intervaloSituacaoSeg: 120, intervaloNfSeg: 120, intervaloNotaSaidaSeg: 120 }, cadastros: { intervaloMin: 15 }, conciliacao: { ativa: true, horario: '03:00', dias: 3, estoque: false },
+    movimentos: { ativo: false, dataCorte: '', intervaloPedidosSeg: 60, intervaloSituacaoSeg: 120, intervaloNfSeg: 120, intervaloNotaSaidaSeg: 120 }, cadastros: { intervaloMin: 15 }, expediente: { ativo: false, inicio: '06:00', fim: '20:00', intervaloForaMin: 15 }, conciliacao: { ativa: true, horario: '03:00', dias: 3, estoque: false },
   },
 });
 
@@ -145,7 +145,7 @@ function testar(rotina: string, corpo: { oracle?: DadosConfiguracao['oracle']; w
   const completas = o.usuario === 'SYSTEM';
   const view = (nome: string, titulo: string, totalCampos: number, extra: Partial<SituacaoView> = {}): SituacaoView => ({ nome: `WMS_CLT_${nome}`, titulo, situacao: 'ok', campos: [], extrasFaltando: [], totalCampos, mensagem: 'Completa', ...(completas ? {} : extra) });
   const resultado: ResultadoViews = {
-    pronta: completas, filialDasViews: '1', podeMarcar: completas, mensagemMarcacao: 'O conector ainda não pode marcar o pedido como importado no Winthor (tabela PCPEDC, campos LOCALIZACAOPEDIDO e DTWMS). O usuário não tem a permissão necessária.',
+    pronta: completas, filialDasViews: '1', versao: { esperada: '1.3', encontrada: completas ? '1.3' : '1.2', antiga: !completas }, podeMarcar: completas, mensagemMarcacao: 'O conector ainda não pode marcar o pedido como importado no Winthor (tabela PCPEDC, campos LOCALIZACAOPEDIDO e DTWMS). O usuário não tem a permissão necessária.',
     views: [
       view('TIPOS_MOVIMENTO', 'Tipos de entrada e de saída', 5), view('ROTAS', 'Rotas de entrega', 4), view('GRUPOS', 'Grupos de produtos (departamentos)', 4),
       view('PARCEIROS', 'Clientes, fornecedores e a própria filial', 16), view('PRODUTOS', 'Produtos', 15), view('EMBALAGENS', 'Embalagens e códigos de barras', 9),
@@ -191,6 +191,22 @@ export async function simular(comando: string, args?: Record<string, unknown>): 
       grupos: zero ? [] : diferencas.filter((g) => c !== 'sem-estoque' || g.codigo !== 'ESTOQUE_DIFERENTE'),
     };
   }
+  if (comando === 'fazer_diagnostico') {
+    await new Promise((r) => setTimeout(r, 900));
+    const ok = (grupo: string, item: string, detalhe: string) => ({ grupo, item, situacao: 'OK' as const, detalhe });
+    return { ok: true, itens: [
+      ok('Máquina', 'Versão do conector', '0.7.0 · ambiente homologacao · modo normal'), { grupo: 'Máquina', item: 'Espaço em disco', situacao: 'AVISO', detalhe: '6.2 GB livres (recomendado: 10 GB)' }, ok('Máquina', 'Fila local', '14 pendentes · 26 em quarentena'),
+      ok('Oracle', 'Conexão', 'srv-erp:1521/WINT · Oracle 19.18'), ok('Oracle', 'Permissão para marcar pedido (PCPEDC)', 'Permitido'),
+      { grupo: 'Views', item: 'Versão das views', situacao: 'AVISO', detalhe: 'As views são da versão 1.2 e este conector pede a 1.3. Peça para aplicar os scripts 02 e 04 de novo.' },
+      ...Array.from({ length: 13 }, (_, i) => ok('Views', `View ${i + 1}`, 'Completa')), { grupo: 'Views', item: 'WMS_CLT_NFSAIDA', situacao: 'FALHA', detalhe: 'View não encontrada em WINTHOR, ou o usuário do conector não tem permissão de leitura nela. Aplique o script 02_views_wms_clt.sql.' },
+      ok('LogiTrack', 'API no ar (/health)', 'Respondeu'), ok('LogiTrack', 'API Key', 'Aceita pelo LogiTrack.'),
+    ] };
+  }
+  if (comando === 'listar_acoes') return { ok: true, acoes: [
+    { em: agora - 24 * min, usuario: 'maria.lima', titulo: 'Marcou como resolvido', detalhes: ['Pedido 48133. Conferi com a expedição, saiu completo'] },
+    { em: agora - 70 * min, usuario: 'carlos.ti', titulo: 'Alterou a configuração', detalhes: ['Intervalo dos pedidos novos: de 60 s para 30 s', 'Senha do banco: alterada'] },
+    { em: agora - 1500 * min, usuario: 'carlos.ti', titulo: 'Pausou uma rotina', detalhes: ['Notas de entrada'] },
+  ] };
   if (comando === 'ler_configuracao') return configuracao();
   if (comando === 'testar_configuracao') return testar(String(args!.rotina), args!.corpo as Parameters<typeof testar>[1]);
   if (comando === 'salvar_material_ti') return { ok: true, pasta: 'C:\\Users\\voce\\Documents\\CORE LogiTrack - Conector Winthor' };

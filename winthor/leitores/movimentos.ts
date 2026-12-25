@@ -471,6 +471,13 @@ function cancelar(ctx: ContextoMovimentos, entidade: Entidade, chave: string, mo
 
 // ------------------------------------------------------------------ 3. NF de entrada
 
+/**
+ * Notas já aceitas pelo WMS e iguais ao Winthor: resumo do cabeçalho e dos itens na última
+ * leitura completa. Enquanto o resumo não muda, os itens não são lidos de novo. Fica em memória:
+ * depois de reiniciar, a primeira leitura é completa.
+ */
+const resumosDeNotas = new WeakMap<Fila, Map<string, { resumo: string; hash: string }>>();
+
 export async function lerNfEntrada(ctx: ContextoMovimentos): Promise<ContagemMovimentos> {
   const c = nova();
   const m = ctx.cfg.movimentos;
@@ -486,6 +493,10 @@ export async function lerNfEntrada(ctx: ContextoMovimentos): Promise<ContagemMov
   const vigiadas = [...new Set([...acompanhadas.map((a) => a.numero), ...emAberto.map((e) => e.numero)])];
 
   let naJanela = new Set<number>();
+  const conhecidos = resumosDeNotas.get(fila) ?? new Map<string, { resumo: string; hash: string }>();
+  resumosDeNotas.set(fila, conhecidos);
+  const resumos = new Map<string, string>();
+  let puladas = 0;
   let canceladas: Linha[] = [];
   let encontradas = new Set<number>();
   const docs = await lerDocumentos(
@@ -510,7 +521,17 @@ export async function lerNfEntrada(ctx: ContextoMovimentos): Promise<ContagemMov
       encontradas = new Set(cabecalhos.map((l) => Number(l.NUMTRANSENT)));
       canceladas = cabecalhos.filter((l) => Number(l.CANCELADA) === 1);
       // Fora da janela só interessa o cancelamento; não reenvia nem compara conteúdo.
-      return itensDe(janela.filter((l) => Number(l.CANCELADA) !== 1));
+      return itensDe(janela.filter((l) => {
+        if (Number(l.CANCELADA) === 1) return false;
+        const chave = String(l.CODIGO_ERP);
+        if (l.ASSINATURA_ITENS === undefined || l.ASSINATURA_ITENS === null) return true;
+        const resumo = JSON.stringify(l);
+        const k = conhecidos.get(chave);
+        const reg = k && k.resumo === resumo ? fila.registroDe('documento_entrada', chave) : undefined;
+        if (reg && reg.cancelado_em === null && reg.hash === k!.hash) { puladas++; return false; }
+        resumos.set(chave, resumo);
+        return true;
+      }));
     },
     (l) => mapearNfEntrada(l.cab, l.itens),
   );
@@ -522,7 +543,16 @@ export async function lerNfEntrada(ctx: ContextoMovimentos): Promise<ContagemMov
       fila.esquecerObservacao('documento_entrada', chave);
       if (fila.conhecido('documento_entrada', chave)) cancelar(ctx, 'documento_entrada', chave, 'NF cancelada no Winthor', c);
     }
-    for (const d of docs) processarDocumento(ctx, d, c, PRIORIDADE.NF_ENTRADA);
+    c.lidos += puladas;
+    c.semMudanca += puladas;
+    conhecidos.forEach((_v, chave) => { if (!naJanela.has(origemDoCodigo(chave)?.numero ?? -1)) conhecidos.delete(chave); });
+    for (const d of docs) {
+      processarDocumento(ctx, d, c, PRIORIDADE.NF_ENTRADA);
+      const resumo = resumos.get(d.codigoErp);
+      const reg = resumo && !d.pendencia ? fila.registroDe(d.entidade, d.codigoErp) : undefined;
+      if (reg && reg.cancelado_em === null && reg.hash === hashConteudo(d.payload)) conhecidos.set(d.codigoErp, { resumo: resumo!, hash: reg.hash });
+      else conhecidos.delete(d.codigoErp);
+    }
     // Acompanhadas que sumiram do Winthor (NF excluída): dois ciclos e cancela.
     for (const a of acompanhadas) {
       if (encontradas.has(a.numero)) {

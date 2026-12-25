@@ -8,6 +8,9 @@
  * `teste` é uma condição barata para ver se a view responde sem varrer o histórico
  * (as views de movimento são sempre lidas por chave ou por janela de data).
  */
+/** Versão do script 02 que este conector pede. Muda junto com o script. */
+export const VERSAO_VIEWS = '1.3';
+
 export type TipoCampo = 'numero' | 'data';
 
 export interface DefinicaoView {
@@ -66,7 +69,7 @@ export const VIEWS: DefinicaoView[] = [
       VALOR_TOTAL_PRODUTOS: 'Valor dos produtos, usado para conferir se todos os itens vieram', VALOR_TOTAL_NOTA: 'Valor total da nota',
       QTD_ITENS: 'Quantidade de itens, usada para conferir se todos vieram', QTD_CODOPER: 'Quantas operações diferentes há na nota', CANCELADA: 'Se a nota foi cancelada',
     },
-    extras: { ESPECIE: 'Espécie do documento', CODIGO_PARCEIRO_ORIGEM: 'Código do parceiro no Winthor' },
+    extras: { ASSINATURA_ITENS: 'Resumo dos itens; sem ele, o conector relê todos os itens a cada ciclo', ESPECIE: 'Espécie do documento', CODIGO_PARCEIRO_ORIGEM: 'Código do parceiro no Winthor' },
     tipos: { NUMTRANSENT: 'numero', DATA_EMISSAO: 'data', DATA_ENTRADA: 'data', QTD_ITENS: 'numero' } },
   { nome: 'WMS_CLT_NFENT_ITEM', titulo: 'Itens das notas de entrada', teste: 'NUMTRANSENT = -1',
     campos: {

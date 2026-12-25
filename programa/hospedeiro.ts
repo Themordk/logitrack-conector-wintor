@@ -25,6 +25,7 @@ import { tarefasWinthor, tiposConciliacao } from '../winthor/leitores/tarefas.js
 import { montarConector, type Conector, type OpcoesMontagem } from '../winthor/montagem.js';
 import { executarEmProcesso, type ExecutarPedido } from './assistente.js';
 import { rotasConfiguracao } from './configuracao.js';
+import { listarAcoes } from './acoes.js';
 import { liberarLeitura } from './instalacao.js';
 
 export type Fase = 'aguardando_configuracao' | 'iniciando' | 'rodando' | 'erro';
@@ -252,6 +253,9 @@ export async function hospedar(op: OpcoesHospedeiro): Promise<Hospedeiro> {
         return { ok: true, reprocessados: fila, reavaliados: marcacoes, mensagem: `${fila + marcacoes} item(ns) voltaram para a fila.` };
       }),
     },
+    'GET /v1/acoes': {
+      executar: comConector((c, _b, q) => ({ ok: true, acoes: listarAcoes(c.fila, limite(q), (n) => c.rotinas().find((r) => r.nome === n)?.titulo ?? n) })),
+    },
     'POST /v1/copia': { admin: true, executar: comConector((c) => ({ ok: true, arquivo: c.copiarFila() })) },
     'POST /v1/diagnostico': {
       async executar() {
@@ -270,8 +274,8 @@ export async function hospedar(op: OpcoesHospedeiro): Promise<Hospedeiro> {
 
   Object.assign(rotas, rotasConfiguracao({
     caminhoConfig: op.caminhoConfig, log: op.log, executar: op.executarPedido ?? executarEmProcesso(),
-    aoAplicar(nova, usuario) {
-      conector?.fila.registrarOperacao(usuario, 'alterar-configuracao', { ambiente: nova.ambiente, modo: nova.modo, esquema: nova.oracle.schema, filial: nova.oracle.filial });
+    aoAplicar(nova, usuario, mudancas) {
+      conector?.fila.registrarOperacao(usuario, 'alterar-configuracao', { ambiente: nova.ambiente, modo: nova.modo, esquema: nova.oracle.schema, filial: nova.oracle.filial, mudancas });
       if (modoOracle !== null && modoOracle !== modoDe(nova)) return true;
       void reiniciar();
       return false;

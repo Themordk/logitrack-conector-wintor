@@ -1,7 +1,7 @@
 import { cn } from '@/lib/utils';
 
-export type Aba = 'painel' | 'documentos' | 'pendencias' | 'conciliacao';
-const ABAS: [Aba, string][] = [['painel', 'Painel'], ['documentos', 'Documentos'], ['pendencias', 'Pendências'], ['conciliacao', 'Conciliação']];
+export type Aba = 'painel' | 'documentos' | 'pendencias' | 'conciliacao' | 'suporte';
+const ABAS: [Aba, string][] = [['painel', 'Painel'], ['documentos', 'Documentos'], ['pendencias', 'Pendências'], ['conciliacao', 'Conciliação'], ['suporte', 'Suporte']];
 
 export function Navegacao({ aba, aoTrocar, totais }: { aba: Aba; aoTrocar: (a: Aba) => void; totais: Partial<Record<Aba, number>> }) {
   return (

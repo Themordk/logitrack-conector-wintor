@@ -11,7 +11,7 @@
    {{ESQUEMA}}.WMS_CLT_* e UPDATE em {{ESQUEMA}}.PCPEDC.
 
    O QUE ESTE SCRIPT FAZ
-   Cria 14 views novas, todas com prefixo WMS_CLT_, que o conector do
+   Cria 15 views novas, todas com prefixo WMS_CLT_, que o conector do
    LogiTrack vai ler. Não altera nenhuma tabela e não mexe nas views
    antigas (WMS_PEDIDOSCAB, WMS_PRODUTOS etc.), que continuam como estão.
 
@@ -348,7 +348,10 @@ SELECT 'WTH-NFE-' || TO_CHAR(n.numtransent)                  AS codigo_erp,
        COUNT(DISTINCT CASE WHEN m.dtcancel IS NULL THEN m.codprod END) AS qtd_itens,
        COUNT(DISTINCT m.codoper)                             AS qtd_codoper,
        CASE WHEN COUNT(CASE WHEN m.dtcancel IS NULL THEN 1 END) = 0
-            THEN 1 ELSE 0 END                                AS cancelada
+            THEN 1 ELSE 0 END                                AS cancelada,
+       SUM(CASE WHEN m.dtcancel IS NULL
+                THEN ORA_HASH(TO_CHAR(m.codprod) || '|' || TO_CHAR(m.qt) || '|' || TO_CHAR(m.punit)
+                              || '|' || m.unidade || '|' || m.codoper) END) AS assinatura_itens
   FROM {{esquema}}.pcnfent n
   JOIN {{esquema}}.pcmov   m ON m.numtransent = n.numtransent
  WHERE m.codoper IN ('E', 'EB', 'ET', 'EF', 'ER', 'ED')
@@ -615,6 +618,17 @@ SELECT 'WTH-NFS-' || TO_CHAR(n.numtransvenda)   AS codigo_erp,
    AND n.numped > 0;
 
 
+/* ---------------------------------------------------------------------
+   14. WMS_CLT_VERSAO
+   Versão deste script e filial gravada nas views. O conector avisa quando o
+   banco está com uma versão mais antiga do que a que ele pede.
+   --------------------------------------------------------------------- */
+CREATE OR REPLACE VIEW {{esquema}}.wms_clt_versao AS
+SELECT '1.3'                                    AS versao,
+       '{{FILIAL}}'                             AS filial
+  FROM dual;
+
+
 /* =====================================================================
    COMANDO QUE O CONECTOR VAI EXECUTAR (NÃO rodar manualmente)
    Registrado aqui para revisão do DBA, porque é a ÚNICA escrita no
@@ -640,6 +654,7 @@ SELECT 'WTH-NFS-' || TO_CHAR(n.numtransvenda)   AS codigo_erp,
 /* =====================================================================
    ROLLBACK — remove apenas as views criadas por este script
    =====================================================================
+DROP VIEW {{esquema}}.wms_clt_versao;
 DROP VIEW {{esquema}}.wms_clt_nfsaida;
 DROP VIEW {{esquema}}.wms_clt_estoque;
 DROP VIEW {{esquema}}.wms_clt_pedidos_situacao;

@@ -1,6 +1,6 @@
 /** Winthor falso: as views WMS_CLT_* e a marcação do pedido, em memória. */
 import { chaveNfe } from './gateway-falso.js';
-import { VIEWS } from '../winthor/oracle/views.js';
+import { VERSAO_VIEWS, VIEWS } from '../winthor/oracle/views.js';
 import type { EstadoPedidoWinthor, FonteDados, Linha, ResultadoMarcacao } from '../winthor/oracle/fonte.js';
 
 export interface ItemW { seq?: number; codprod: number; qt: number; pvenda?: number }
@@ -33,6 +33,9 @@ export class WinthorFalso implements FonteDados {
   pedidos = new Map<string, PedidoW>();
   nfs = new Map<number, NfW>();
   ocupado = false;
+  /** Views de antes da versão 1.3: nota sem o resumo dos itens. */
+  semAssinatura = false;
+  versaoDasViews: string | null = VERSAO_VIEWS;
   notasSaida = new Map<number, { numped: number; numero: number; situacao: string; saida?: Date; cancelada?: Date | null; volumes?: number | null; chave?: string | null }>();
   /** codprod -> saldo. */
   estoque = new Map<number, number>();
@@ -71,6 +74,7 @@ export class WinthorFalso implements FonteDados {
     if (/all_tab_columns/.test(sql)) return colunasDasViews() as T[];
     const view = /FROM\s+\w+\.(WMS_CLT_\w+)/i.exec(sql)?.[1]?.toUpperCase() ?? '';
     this.consultas.push(view);
+    if (view === 'WMS_CLT_VERSAO') return (this.versaoDasViews ? [{ VERSAO: this.versaoDasViews, FILIAL: '1' }] : []) as unknown as T[];
     const todos = [...this.pedidos.values()];
     if (view === 'WMS_CLT_PEDIDOS') {
       const origens = Object.entries(b).filter(([k]) => /^o\d+$/.test(k)).map(([, v]) => v);
@@ -116,6 +120,7 @@ export class WinthorFalso implements FonteDados {
       CHAVE_NFE: '1'.repeat(44), DATA_EMISSAO: new Date('2027-02-09T00:00:00Z'), DATA_ENTRADA: new Date('2027-02-10T00:00:00Z'),
       CODOPER: n.codoper, TIPO_ENTRADA_CODIGO_ERP: `WTH-TE-${n.codoper}`, PARCEIRO_CODIGO_ERP: `WTH-FORN-${n.codfornec}`,
       VALOR_TOTAL_PRODUTOS: n.itens.reduce((s, i) => s + i.qt, 0), VALOR_TOTAL_NOTA: 10, QTD_ITENS: n.itens.length, QTD_CODOPER: n.qtdCodoper ?? 1, CANCELADA: n.cancelada ? 1 : 0,
+      ...(this.semAssinatura ? {} : { ASSINATURA_ITENS: n.itens.reduce((s, i) => s + i.codprod * 1009 + i.qt * 7 + (i.pvenda ?? 0) * 3, 0) }),
     });
     if (view === 'WMS_CLT_NFENT') {
       const validas = [...this.nfs.values()].filter((n) => !/CANCELADA = 0/.test(sql) || !n.cancelada);

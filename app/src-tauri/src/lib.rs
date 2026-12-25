@@ -35,6 +35,8 @@ pub fn run() {
             comandos::iniciar_servico,
             comandos::abrir_pasta_logs,
             comandos::exportar_diagnostico,
+            comandos::fazer_diagnostico,
+            comandos::listar_acoes,
             comandos::ler_configuracao,
             comandos::testar_configuracao,
             comandos::salvar_configuracao,

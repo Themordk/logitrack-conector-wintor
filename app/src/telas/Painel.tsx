@@ -5,7 +5,7 @@ import { Rodape } from '@/components/Cabecalho';
 import { SectionCard, StatusPill, type Tone } from '@/components/ds';
 import { Button } from '@/components/ui/button';
 import { conector } from '@/lib/conector';
-import { duracao, horaOuData, quando, nomeRegistro, numero, QUEM_RESOLVE, situacaoRotina } from '@/lib/formato';
+import { duracao, horaOuData, lenta, quando, nomeRegistro, numero, QUEM_RESOLVE, situacaoRotina } from '@/lib/formato';
 import type { GrupoPendencias, ItemPendente, StatusConector, StatusGeral } from '@/lib/tipos';
 
 /** Responde em poucos segundos: está funcionando? o que já foi? o que precisa de mim? */
@@ -14,7 +14,6 @@ export function Painel({ status, avisar, aoAtualizar, aoVerPendencias, aoAbrir }
 }) {
   const c = status.conector!;
   const [lendo, setLendo] = useState<string | null>(null);
-  const [exportando, setExportando] = useState(false);
   const paraOlhar = (c.fila?.pendencias ?? 0) + (c.fila?.emQuarentena ?? 0);
   const linhas = usePendencias(paraOlhar);
 
@@ -26,18 +25,6 @@ export function Painel({ status, avisar, aoAtualizar, aoVerPendencias, aoAbrir }
       aoAtualizar();
     } finally {
       setLendo(null);
-    }
-  }
-
-  async function exportar() {
-    setExportando(true);
-    try {
-      const r = await conector.exportarDiagnostico();
-      avisar(r.ok
-        ? { tom: 'success', texto: `Pacote salvo em ${r.arquivo}. Ele não leva senha, chave nem dados de clientes.` }
-        : { tom: 'danger', texto: r.mensagem ?? 'Não foi possível gerar o pacote de suporte.' });
-    } finally {
-      setExportando(false);
     }
   }
 
@@ -94,6 +81,7 @@ export function Painel({ status, avisar, aoAtualizar, aoVerPendencias, aoAbrir }
                   <tr key={r.nome}>
                     <td className="px-4 py-2 text-foreground">
                       {r.titulo}
+                      {!r.horario && lenta(r.ultimaDuracaoMs, r.intervaloMs) && <p className="mt-0.5 max-w-md text-caption text-warning">A leitura leva mais da metade do intervalo. Aumente em Configurações.</p>}
                       {r.erro && <p className="selecionavel mt-0.5 max-w-md text-caption text-danger">{r.erro}</p>}
                     </td>
                     <td className="px-4 py-2"><StatusPill tone={s.tom}>{s.rotulo}</StatusPill></td>
@@ -118,13 +106,7 @@ export function Painel({ status, avisar, aoAtualizar, aoVerPendencias, aoAbrir }
         )}
         {c.mensagem && <p className="text-body-sm text-warning">{c.mensagem}</p>}
       </main>
-      <Rodape status={status}>
-        <Button size="sm" variant="outline" onClick={() => conector.abrirLogs()}>Abrir logs</Button>
-        <Button size="sm" variant="outline" onClick={exportar} disabled={exportando}>
-          {exportando && <Loader2 className="animate-spin" aria-hidden="true" />}
-          Gerar pacote de suporte
-        </Button>
-      </Rodape>
+      <Rodape status={status} />
     </>
   );
 }

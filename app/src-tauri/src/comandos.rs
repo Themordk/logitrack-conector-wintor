@@ -123,6 +123,17 @@ pub async fn salvar_planilha_conciliacao(app: AppHandle) -> Value {
     .await
 }
 
+/// Abre conexões novas com o banco e com o WMS: pode levar mais de um minuto.
+#[tauri::command]
+pub async fn fazer_diagnostico() -> Value {
+    em_segundo_plano(|| acao(servico::post("/v1/diagnostico", json!({}), Duration::from_secs(170)))).await
+}
+
+#[tauri::command]
+pub async fn listar_acoes() -> Value {
+    em_segundo_plano(|| acao(servico::get("/v1/acoes?limite=30", Duration::from_secs(10)))).await
+}
+
 #[tauri::command]
 pub async fn rodar_rotina(rotina: String) -> Value {
     em_segundo_plano(move || acao(servico::post("/v1/rotinas/rodar", json!({ "rotina": rotina }), Duration::from_secs(10)))).await

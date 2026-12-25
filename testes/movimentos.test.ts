@@ -620,6 +620,38 @@ test('NF de entrada: enviada; NF com operações misturadas retida; cancelada no
   assert.equal(gw.documento('documentos-entrada', 'WTH-NFE-500')?.status, 9);
 });
 
+test('nota sem mudança: os itens não são relidos; qualquer mudança volta a ler', async () => {
+  const n = { numtransent: 500, numnota: 1, codfornec: 5, codoper: 'E', itens: [{ codprod: 1, qt: 10 }] };
+  winthor.nfs.set(500, n);
+  const itensLidos = async () => {
+    winthor.consultas = [];
+    const c = await lerNfEntrada(ctx());
+    return [winthor.consultas.filter((v) => v === 'WMS_CLT_NFENT_ITEM').length, c.lidos, c.semMudanca];
+  };
+  assert.deepEqual(await itensLidos(), [1, 1, 0], 'primeira vez: lê tudo');
+  await despachante().processarAteOcioso();
+  assert.deepEqual(await itensLidos(), [1, 1, 1], 'aceita agora: lê uma vez para guardar o resumo');
+  assert.deepEqual(await itensLidos(), [0, 1, 1], 'igual: não lê os itens');
+
+  n.itens[0]!.qt = 11;
+  assert.equal((await itensLidos())[0], 1);
+  assert.deepEqual(pendencias(), ['WTH-NFE-500:DOCUMENTO_ALTERADO_APOS_ENVIO']);
+  assert.equal((await itensLidos())[0], 1, 'enquanto está diferente do WMS, continua conferindo');
+  n.itens[0]!.qt = 10;
+  assert.equal((await itensLidos())[0], 1);
+  assert.deepEqual(pendencias(), []);
+  assert.equal((await itensLidos())[0], 0);
+
+  winthor.semAssinatura = true;
+  assert.equal((await itensLidos())[0], 1, 'view antiga, sem resumo: lê sempre');
+  winthor.semAssinatura = false;
+  await itensLidos();
+  (n as { cancelada?: boolean }).cancelada = true;
+  await lerNfEntrada(ctx());
+  await despachante().processarAteOcioso();
+  assert.equal(gw.documento('documentos-entrada', 'WTH-NFE-500')?.status, 9, 'cancelamento é visto pelo cabeçalho');
+});
+
 // ------------------------------------------------------------------ SQL real da marcação
 
 /** Conexão Oracle falsa que registra cada comando, para conferir a sequência da FonteOracle. */

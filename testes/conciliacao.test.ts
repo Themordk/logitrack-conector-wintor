@@ -16,6 +16,7 @@ import { lerConciliacao, planilhaConciliacao } from '../winthor/conciliacao-tela
 import { criarPosDocumento } from '../winthor/leitores/marcacao.js';
 import { lerNfEntrada, lerPedidos } from '../winthor/leitores/movimentos.js';
 import { tarefasWinthor } from '../winthor/leitores/tarefas.js';
+import { dentroDoExpediente } from '../motor/servico.js';
 import { montarConector } from '../winthor/montagem.js';
 import { GatewayFalso } from './gateway-falso.js';
 import { WinthorFalso } from './winthor-falso.js';
@@ -258,4 +259,31 @@ test('tela e planilha: agrupa, usa palavras, não executa fórmula e esconde o q
   assert.equal(p.trim().split('\r\n').length, 5);
   assert.deepEqual(lerConciliacao(fila, ['documentos'], 9).grupos.map((g) => g.codigo), ['ITENS_DIFERENTES', 'FALTA_NO_WMS']);
   assert.equal(lerConciliacao(fila, [], 9).documentos, null);
+});
+
+test('horário de trabalho: dentro, fora e passando da meia-noite', () => {
+  const as = (h: string) => new Date(`2027-02-10T${h}:00`);
+  const dia = { ativo: true, inicio: '06:00', fim: '20:00', intervaloForaMin: 15 };
+  assert.deepEqual(['05:59', '06:00', '19:59', '20:00'].map((h) => dentroDoExpediente(dia, as(h))), [false, true, true, false]);
+  const noite = { ...dia, inicio: '20:00', fim: '05:00' };
+  assert.deepEqual(['19:59', '23:00', '04:59', '05:00'].map((h) => dentroDoExpediente(noite, as(h))), [false, true, true, false]);
+  assert.equal(dentroDoExpediente({ ...dia, ativo: false }, as('03:00')), true);
+  assert.throws(() => validarConfig({ ...bruto(), expediente: { ativo: true, inicio: '08:00', fim: '08:00' } }, '/tmp/c'), /não podem ser iguais/);
+});
+
+test('fora do horário a rotina espera o intervalo maior, e "ler agora" continua valendo', async () => {
+  const pasta = mkdtempSync(join(tmpdir(), 'exp-'));
+  const h = (min: number) => { const d = new Date(Date.now() + min * 60_000); return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`; };
+  const c = validarConfig({ ...bruto(), fuso: Intl.DateTimeFormat().resolvedOptions().timeZone, modo: 'simulacao', expediente: { ativo: true, inicio: h(120), fim: h(180) } }, pasta);
+  gravarSegredos(c.segredos.arquivo, { oracleSenha: 's', apiKey: 'k' }, { plataforma: 'linux' });
+  let vezes = 0;
+  const k = montarConector(c, { abrirOracle: async () => winthor, tarefas: [{ nome: 'curta', intervaloMs: 20, async executar() { vezes++; } }] });
+  try {
+    k.iniciar();
+    await new Promise((r) => setTimeout(r, 300));
+    assert.equal(vezes, 1, 'só a leitura da partida');
+    k.rodarRotina('curta');
+    await new Promise((r) => setTimeout(r, 50));
+    assert.equal(vezes, 2);
+  } finally { await k.parar(); rmSync(pasta, { recursive: true, force: true }); }
 });

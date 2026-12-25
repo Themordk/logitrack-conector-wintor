@@ -48,6 +48,8 @@ export interface ConfigConector {
   /** Interface usada pelo aplicativo, só neste computador. */
   apiLocal: { porta: number };
   cadastros: { intervaloMin: number };
+  /** Fora do horário de trabalho as rotinas podem esperar mais. HH:MM no fuso da filial. */
+  expediente: { ativo: boolean; inicio: string; fim: string; intervaloForaMin: number };
   /** Comparação diária entre o ERP e o WMS. `horario` é HH:MM no fuso da filial. */
   conciliacao: { ativa: boolean; horario: string; dias: number; estoque: boolean };
   log: {
@@ -126,6 +128,7 @@ export function validarConfig(bruto: Json, pastaBase: string, caminhoArquivo = '
   const loc = obj(bruto.apiLocal);
   const cad = obj(bruto.cadastros);
   const con = obj(bruto.conciliacao);
+  const exp = obj(bruto.expediente);
 
   const texto = (v: unknown, nome: string, padrao?: string): string => {
     if (typeof v === 'string' && v.trim() !== '') return v.trim();
@@ -170,6 +173,11 @@ export function validarConfig(bruto: Json, pastaBase: string, caminhoArquivo = '
   const horario = texto(con.horario, 'conciliacao.horario', '03:00');
   if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(horario)) problemas.push('O horário da conciliação deve ser HH:MM, por exemplo 03:00.');
 
+  const inicioExp = texto(exp.inicio, 'expediente.inicio', '06:00');
+  const fimExp = texto(exp.fim, 'expediente.fim', '20:00');
+  if (![inicioExp, fimExp].every((h) => /^([01]\d|2[0-3]):[0-5]\d$/.test(h))) problemas.push('O horário de trabalho deve ser HH:MM, por exemplo 06:00.');
+  else if (inicioExp === fimExp) problemas.push('O início e o fim do horário de trabalho não podem ser iguais.');
+
   const cfg: ConfigConector = {
     pastaBase,
     caminhoArquivo,
@@ -201,6 +209,7 @@ export function validarConfig(bruto: Json, pastaBase: string, caminhoArquivo = '
     },
     copias: { pasta: caminhoRel(cop.pasta, 'copias.pasta', 'copias'), manter: numero(cop.manter, 'copias.manter', 7, 1, 60) },
     apiLocal: { porta: numero(loc.porta, 'apiLocal.porta', PORTA_API_LOCAL, 1024, 65535) },
+    expediente: { ativo: exp.ativo === true, inicio: inicioExp, fim: fimExp, intervaloForaMin: numero(exp.intervaloForaMin, 'expediente.intervaloForaMin', 15, 1, 240) },
     conciliacao: { ativa: con.ativa !== false, horario, dias: numero(con.dias, 'conciliacao.dias', 3, 1, 30), estoque: con.estoque === true },
     cadastros: { intervaloMin: numero(cad.intervaloMin, 'cadastros.intervaloMin', 15, 5, 1440) },
     log: {

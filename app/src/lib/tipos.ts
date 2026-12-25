@@ -113,6 +113,10 @@ export interface RespostaDocumentos extends RespostaAcao {
   cortado?: boolean;
 }
 
+export interface ItemDiagnostico { grupo: string; item: string; situacao: 'OK' | 'AVISO' | 'FALHA'; detalhe: string; ms?: number }
+export interface RespostaDiagnostico extends RespostaAcao { itens?: ItemDiagnostico[] }
+export interface RespostaAcoes extends RespostaAcao { acoes?: { em: number; usuario: string; titulo: string; detalhes: string[] }[] }
+
 export interface ResumoConciliacao { em: number; desde: number | null; conferidos: number; aCaminho: number; diferencas: number }
 
 export interface GrupoConciliacao {

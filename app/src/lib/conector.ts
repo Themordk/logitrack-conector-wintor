@@ -2,7 +2,7 @@
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import type { DadosConfiguracao, RespostaConfiguracao, RespostaTeste, ResultadoOracle, ResultadoViews, ResultadoWms } from './configuracao';
-import type { GrupoSituacao, RespostaAcao, RespostaConciliacao, RespostaDetalhe, RespostaDocumentos, RespostaPendencias, StatusGeral } from './tipos';
+import type { GrupoSituacao, RespostaAcao, RespostaAcoes, RespostaConciliacao, RespostaDetalhe, RespostaDiagnostico, RespostaDocumentos, RespostaPendencias, StatusGeral } from './tipos';
 
 export interface FiltroDocumentos { busca: string; tipo: string; grupo: GrupoSituacao | ''; limite: number }
 
@@ -34,6 +34,8 @@ export const conector = {
   liberarInstantClient: (pasta: string) => chamar<RespostaAcao>('liberar_instant_client', { pasta }),
   salvarConfiguracao: (dados: DadosConfiguracao) => chamar<RespostaAcao>('salvar_configuracao', { dados }),
   salvarMaterialTi: (relatorio: string | null, esquema: string, filial: string) => chamar<RespostaAcao>('salvar_material_ti', { relatorio, esquema, filial }),
+  diagnosticar: () => chamar<RespostaDiagnostico>('fazer_diagnostico'),
+  acoes: () => chamar<RespostaAcoes>('listar_acoes'),
   exportarDiagnostico: () => chamar<RespostaAcao & { arquivo?: string }>('exportar_diagnostico'),
 };
 

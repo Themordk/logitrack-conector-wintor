@@ -30,6 +30,9 @@ export const dataCurta = (ts: number): string => new Date(ts).toLocaleDateString
 /** Quantidade de estoque: até 3 casas, sem o -0 de conta com decimal. */
 export const quantidade = (n: number | null): string => (n === null ? '—' : (Math.round(n * 1000) / 1000 || 0).toLocaleString('pt-BR', { maximumFractionDigits: 3 }));
 
+/** Leitura que ocupa mais da metade do intervalo pesa no banco do Winthor. */
+export const lenta = (duracaoMs: number | null | undefined, intervaloMs: number): boolean => (duracaoMs ?? 0) > intervaloMs / 2;
+
 /** Quando a rotina roda, para a tabela do painel. */
 export const quando = (r: Pick<Rotina, 'horario' | 'intervaloMs'>): string => (r.horario ? `todo dia às ${r.horario}` : `a cada ${intervalo(r.intervaloMs)}`);
 
