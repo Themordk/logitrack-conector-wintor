@@ -96,7 +96,7 @@ export class WinthorFalso implements FonteDados {
         QTD_ITENS: p.itens.length, ASSINATURA_ITENS: p.itens.map((i) => `${i.codprod}|${i.qt}`).sort().join(','),
       })) as unknown as T[];
     }
-    if (view === 'WMS_CLT_ESTOQUE') return [...this.estoque].map(([c, q]) => ({ PRODUTO_CODIGO_ERP: `WTH-PROD-${c}`, DESCRICAO: `PRODUTO ${c}`, QUANTIDADE: q })) as unknown as T[];
+    if (view === 'WMS_CLT_ESTOQUE') return [...this.estoque].filter(([c, q]) => q !== 0 && (!('n0' in b) || this.numeros(b).includes(c))).map(([c, q]) => ({ PRODUTO_CODIGO_ERP: `WTH-PROD-${c}`, DESCRICAO: `PRODUTO ${c}`, QUANTIDADE: q })) as unknown as T[];
     const cabNf = (n: NfW): Linha => ({
       CODIGO_ERP: `WTH-NFE-${n.numtransent}`, NUMTRANSENT: n.numtransent, NUMERO_NOTA: n.numnota, SERIE: n.serie ?? '1',
       CHAVE_NFE: '1'.repeat(44), DATA_EMISSAO: new Date('2027-02-09T00:00:00Z'), DATA_ENTRADA: new Date('2027-02-10T00:00:00Z'),

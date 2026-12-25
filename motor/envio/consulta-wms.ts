@@ -125,11 +125,24 @@ export class ConsultaWms {
   /** Saldo físico por produto (só produtos com saldo). */
   async estoque(): Promise<Map<string, { quantidade: number; descricao: string }>> {
     const mapa = new Map<string, { quantidade: number; descricao: string }>();
-    await this.paginas('/inventory/estoque?limit=500&somente_com_saldo=true', (d) => d?.itens, (l) => {
-      const q = Number(l.totais?.fisico);
-      if (!Number.isFinite(q)) throw new Error('O WMS não informou o saldo físico na consulta de estoque.');
-      mapa.set(String(l.codigo_erp), { quantidade: q, descricao: String(l.descricao ?? '') });
-    });
+    await this.paginas('/inventory/estoque?limit=500&somente_com_saldo=true', (d) => d?.itens, (l) => mapa.set(String(l.codigo_erp), this.saldo(l)));
+    return mapa;
+  }
+
+  private saldo(l: Record<string, any>): { quantidade: number; descricao: string } {
+    const q = l.totais?.fisico;
+    if (q === null || q === undefined || !Number.isFinite(Number(q))) throw new Error('O WMS não informou o saldo físico na consulta de estoque.');
+    return { quantidade: Number(q), descricao: String(l.descricao ?? '') };
+  }
+
+  /** Saldo físico de até 100 produtos, agora. Sem saldo ou sem cadastro no WMS = 0. */
+  async estoqueDe(codigos: string[]): Promise<Map<string, { quantidade: number; descricao: string }>> {
+    const d = this.dados(await this.get(`/inventory/estoque?codigos_erp=${encodeURIComponent(codigos.join(','))}`));
+    const mapa = new Map<string, { quantidade: number; descricao: string }>();
+    for (const c of [...(d?.sem_saldo ?? []), ...(d?.nao_encontrados ?? [])]) mapa.set(String(c), { quantidade: 0, descricao: '' });
+    for (const l of d?.itens ?? []) mapa.set(String(l.codigo_erp), this.saldo(l));
+    // Produto que não voltou não é saldo zero: é resposta incompleta.
+    if (codigos.some((c) => !mapa.has(c))) throw new Error('O WMS não devolveu todos os produtos na segunda leitura do estoque.');
     return mapa;
   }
 }

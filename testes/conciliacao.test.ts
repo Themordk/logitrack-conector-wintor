@@ -176,6 +176,27 @@ test('estoque: mostra só o que difere, maior diferença primeiro', async () => 
   await assert.rejects(conciliarEstoque(ctx()), /desligada/);
 });
 
+test('estoque: produto que girou durante a comparação não vira diferença; o que continua diferente usa o saldo mais novo', async () => {
+  winthor.estoque = new Map([[1, 10], [2, 20], [3, 30]]);
+  gw.estoque = new Map([['WTH-PROD-1', 12], ['WTH-PROD-2', 20], ['WTH-PROD-3', 33], ['LOJA-9', 4]]);
+  gw.antesDoEstoque = (porLista) => {
+    if (!porLista) return;
+    gw.estoque!.set('WTH-PROD-1', 10); // a separação terminou
+    gw.estoque!.set('WTH-PROD-3', 0);
+    winthor.estoque.set(3, 28);
+  };
+  assert.deepEqual(await conciliarEstoque(ctx()), { conferidos: 4, aCaminho: 0, diferencas: 2 });
+  const l = fila.db.prepare('SELECT chave, detalhe, no_erp, no_wms FROM conciliacao_item ORDER BY rowid').all().map((x) => ({ ...x }));
+  assert.deepEqual(l, [{ chave: 'WTH-PROD-3', detalhe: 'PRODUTO 3', no_erp: 28, no_wms: 0 }, { chave: 'LOJA-9', detalhe: 'Produto LOJA-9', no_erp: 0, no_wms: 4 }]);
+});
+
+test('estoque: a segunda leitura vai em grupos de 100 produtos', async () => {
+  winthor.estoque = new Map(Array.from({ length: 250 }, (_, i) => [i + 1, 5]));
+  gw.estoque = new Map();
+  assert.equal((await conciliarEstoque(ctx())).diferencas, 250);
+  assert.equal(gw.chamadas.filter((c) => c.caminho.includes('codigos_erp=')).length, 3);
+});
+
 test('consulta para quando o conector está parando', async () => {
   const c = new ConsultaWms({ transporte, parando: () => true });
   await assert.rejects(c.estoque(), /interrompida/);

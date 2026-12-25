@@ -44,6 +44,7 @@ Todos os dias, no horário escolhido em Configurações (padrão 03:00), o conec
 - Documento na fila, em Pendências ou liberado há pouco aparece como “ainda a caminho”, e não como diferença.
 - Pedido faturado com menos do que foi ao WMS é tratado como corte, e não como diferença.
 - Se o computador estava desligado no horário, a comparação roda quando ele voltar, no mesmo dia.
+- Toda diferença é lida duas vezes antes de aparecer. Produto que girou durante a comparação não entra na lista.
 - **Estoque:** vem desligado. Ligue depois da contagem inicial no WMS. Antes, confirme com o consultor do Winthor se o saldo do depósito é o estoque gerencial (`QTESTGER`), usado na view `WMS_CLT_ESTOQUE`.
 
 ## Views incompletas

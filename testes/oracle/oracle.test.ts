@@ -273,6 +273,7 @@ test('conciliação: acha o que falta, o que sobra e o que difere, e compara o e
   await dba.commit();
   gw.estoque = new Map([['WTH-PROD-1', 100], ['WTH-PROD-2', 5]]);
   assert.deepEqual(await conciliarEstoque(conc), { conferidos: 2, aCaminho: 0, diferencas: 1 });
+  assert.deepEqual({ ...fila.db.prepare(`SELECT no_erp, no_wms FROM conciliacao_item WHERE chave = 'WTH-PROD-2'`).get() }, { no_erp: 5.5, no_wms: 5 });
 });
 
 test('permissões mínimas: o usuário do conector não altera nada além da marcação', async () => {

@@ -42,6 +42,8 @@ type Origem = 'PED' | 'REQ' | 'NFE';
 interface Esperado { doc: DocumentoMapeado; faturado: boolean; aguardandoLeitura: boolean }
 
 const TOLERANCIA_ESTOQUE = 0.001;
+/** Limite do WMS para consulta por lista de produtos. */
+const PRODUTOS_POR_CONSULTA = 100;
 const entidadeDe = (o: Origem): EntidadeDocumento => (o === 'NFE' ? 'documento_entrada' : 'documento_saida');
 const dataSql = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 
@@ -230,27 +232,43 @@ export async function conciliarDocumentos(ctx: ContextoConciliacao): Promise<Res
   return { conferidos, aCaminho, diferencas: itens.length };
 }
 
+type Saldos = Map<string, { quantidade: number; descricao: string }>;
+const saldoDe = (l: Linha) => ({ quantidade: Number(l.QUANTIDADE), descricao: String(l.DESCRICAO ?? '') });
+
 export async function conciliarEstoque(ctx: ContextoConciliacao): Promise<ResultadoConciliacao> {
   const inicio = (ctx.agora ?? Date.now)();
   const wms = new ConsultaWms({ transporte: ctx.transporte, timeoutMs: ctx.cfg.api.timeoutMs, parando: ctx.parando, ...ctx.consulta });
   const doWms = await wms.estoque();
-  const doWinthor = new Map<string, { quantidade: number; descricao: string }>();
+  const doWinthor: Saldos = new Map();
   await ctx.oracle.emBlocos(`SELECT PRODUTO_CODIGO_ERP, DESCRICAO, QUANTIDADE FROM ${ctx.cfg.oracle.schema}.WMS_CLT_ESTOQUE`, {}, 1000, async (linhas) => {
-    for (const l of linhas) doWinthor.set(String(l.PRODUTO_CODIGO_ERP), { quantidade: Number(l.QUANTIDADE), descricao: String(l.DESCRICAO ?? '') });
+    for (const l of linhas) doWinthor.set(String(l.PRODUTO_CODIGO_ERP), saldoDe(l));
   });
-  const itens: DiferencaConciliacao[] = [];
   const produtos = new Set([...doWinthor.keys(), ...doWms.keys()]);
-  for (const p of produtos) {
-    const w = doWinthor.get(p);
-    const l = doWms.get(p);
-    const noErp = w?.quantidade ?? 0;
-    const noWms = l?.quantidade ?? 0;
-    if (Math.abs(noErp - noWms) <= TOLERANCIA_ESTOQUE) continue;
-    itens.push({ codigo: 'ESTOQUE_DIFERENTE', entidade: 'produto', chave: p, numero: origemProduto(p), detalhe: w?.descricao || l?.descricao || '', noErp, noWms });
+  const difere = (p: string, w: Saldos, l: Saldos) => Math.abs((w.get(p)?.quantidade ?? 0) - (l.get(p)?.quantidade ?? 0)) > TOLERANCIA_ESTOQUE;
+  const suspeitos = [...produtos].filter((p) => difere(p, doWinthor, doWms));
+
+  // Produto pode ter girado entre uma leitura e outra: lê os suspeitos de novo, os dois lados
+  // em seguida, e só registra o que continuar diferente.
+  const itens: DiferencaConciliacao[] = [];
+  for (const bloco of blocos(suspeitos, PRODUTOS_POR_CONSULTA)) {
+    const l = await wms.estoqueDe(bloco);
+    const w: Saldos = new Map();
+    const numeros = bloco.map((p) => Number(origemProduto(p))).filter((n) => Number.isInteger(n) && n > 0);
+    if (numeros.length) {
+      const inn = inNumeros('CODPROD', numeros);
+      for (const x of await ctx.oracle.consultar(`SELECT PRODUTO_CODIGO_ERP, DESCRICAO, QUANTIDADE FROM ${ctx.cfg.oracle.schema}.WMS_CLT_ESTOQUE WHERE ${inn.sql}`, inn.binds)) w.set(String(x.PRODUTO_CODIGO_ERP), saldoDe(x));
+    }
+    for (const p of bloco) {
+      if (!difere(p, w, l)) continue;
+      itens.push({
+        codigo: 'ESTOQUE_DIFERENTE', entidade: 'produto', chave: p, numero: origemProduto(p), noErp: w.get(p)?.quantidade ?? 0, noWms: l.get(p)?.quantidade ?? 0,
+        detalhe: doWinthor.get(p)?.descricao || doWms.get(p)?.descricao || w.get(p)?.descricao || l.get(p)?.descricao || '',
+      });
+    }
   }
   itens.sort((a, b) => Math.abs(b.noErp! - b.noWms!) - Math.abs(a.noErp! - a.noWms!));
   ctx.fila.gravarConciliacao({ tipo: 'estoque', inicio, desde: null, conferidos: produtos.size, aCaminho: 0, itens });
-  ctx.log[itens.length ? 'warn' : 'info']('conciliacao.estoque', { conferidos: produtos.size, diferencas: itens.length });
+  ctx.log[itens.length ? 'warn' : 'info']('conciliacao.estoque', { conferidos: produtos.size, acertaram_na_segunda_leitura: suspeitos.length - itens.length, diferencas: itens.length });
   return { conferidos: produtos.size, aCaminho: 0, diferencas: itens.length };
 }
 

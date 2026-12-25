@@ -91,6 +91,8 @@ export class GatewayFalso {
   maxLinhasConsulta = 1000;
   /** Saldo físico por produto; null = consulta de estoque desligada na conexão. */
   estoque: Map<string, number> | null = new Map();
+  /** Chamado antes de cada consulta de estoque (movimentação durante a comparação). */
+  antesDoEstoque: ((porLista: boolean) => void) | null = null;
   /** Registros por página nas listas (o WMS real aceita até 500). */
   paginaMaxima = 500;
   /** Produtos inativos no WMS (documento que os cita é recusado inteiro, como na v13). */
@@ -179,7 +181,15 @@ export class GatewayFalso {
       };
       if (caminho === '/inventory/estoque') {
         if (!this.estoque) return this.responder(res, 403, { success: false, error: { code: 'FORBIDDEN', message: 'Consulta de estoque desligada para esta conexão.' } });
-        const p = pagina([...this.estoque].map(([codigo_erp, fisico]) => ({ codigo_erp, descricao: `Produto ${codigo_erp}`, totais: { fisico } })));
+        const codigos = url.searchParams.get('codigos_erp')?.split(',');
+        this.antesDoEstoque?.(codigos !== undefined);
+        const linha = ([codigo_erp, fisico]: [string, number]) => ({ codigo_erp, descricao: `Produto ${codigo_erp}`, totais: { fisico } });
+        if (codigos) {
+          if (codigos.length > 100) return this.responder(res, 400, { success: false, error: { code: 'VALIDATION_ERROR', message: 'No máximo 100 códigos por consulta' } });
+          const com = codigos.filter((c) => this.estoque!.get(c));
+          return this.responder(res, 200, { success: true, data: { itens: com.map((c) => linha([c, this.estoque!.get(c)!])), nao_encontrados: codigos.filter((c) => !this.estoque!.has(c)), sem_saldo: codigos.filter((c) => this.estoque!.get(c) === 0) } });
+        }
+        const p = pagina([...this.estoque].filter(([, q]) => q > 0).map(linha));
         return this.responder(res, 200, { success: true, data: { itens: p.linhas }, metadata: p.metadata });
       }
       if (partesGet[0] === 'movements' && url.searchParams.has('limit')) {
