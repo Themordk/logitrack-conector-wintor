@@ -377,9 +377,17 @@ export class Despachante {
     const status = String(res.status ?? '');
     const documento = ENTIDADES[m.entidade].tipo === 'documento';
     // "already_exists" de um documento que está CANCELADO no WMS não é aceite: nada foi gravado.
+    const cancelada = documento && status === 'already_exists' ? this.fila.registroDe(m.entidade, m.chave) : undefined;
+    // Reenvio de documento que o conector cancelou: se o WMS responde com o MESMO documento, a
+    // versão antiga ainda está sendo desfeita. Espera e tenta de novo; isto não é aceite.
+    if (cancelada?.cancelado_em != null && cancelada.id_logitrack && res.id === cancelada.id_logitrack && ![9, 99].includes(Number(res.status_documento))) {
+      this.contadores.itensRetentativa++;
+      this.fila.marcarRetentativa(m.id, { codigo: 'CANCELAMENTO_EM_ANDAMENTO', mensagem: `O WMS ainda está cancelando a versão anterior (status ${String(res.status_documento)}).`, http: 207, requestId, retryAfterMs: 60_000 });
+      return;
+    }
     if (documento && status === 'already_exists' && [9, 99].includes(Number(res.status_documento))) {
       this.contadores.itensQuarentena++;
-      const texto = `O WMS já tem este documento, mas com status ${res.status_documento} (cancelado/excluído).`;
+      const texto = `O WMS já tem este documento, mas com status ${res.status_documento} (cancelado/excluído).${Number(res.status_documento) === 9 ? ' Para receber de novo um pedido cancelado, a conexão no WMS precisa permitir o reenvio.' : ''}`;
       this.fila.marcarQuarentena(m.id, { codigo: Number(res.status_documento) === 99 ? 'DOCUMENTO_EXCLUIDO' : 'DOCUMENTO_CANCELADO_NO_WMS', mensagem: texto, http: 207, requestId });
       this.log.warn('envio.item_quarentena', { entidade: m.entidade, chave: m.chave, codigo: 'DOCUMENTO_CANCELADO_NO_WMS', mensagem: texto });
       return;

@@ -138,7 +138,7 @@ test('assistente: conecta, acha o esquema, confere as views e aponta o campo e a
     assert.deepEqual(v('ROTAS').campos.map((x) => [x.nome, x.problema]), [['ATIVO', 'falta']]);
     assert.deepEqual(v('NFENT').campos.map((x) => [x.nome, x.problema]), [['DATA_ENTRADA', 'tipo']]);
     assert.equal(v('GRUPOS').situacao, 'falta');
-    assert.equal(c.views.filter((x) => x.situacao === 'ok').length, 8);
+    assert.equal(c.views.filter((x) => x.situacao === 'ok').length, 9);
   } finally {
     await dba.execute(`CREATE OR REPLACE VIEW ${ESQUEMA}.WMS_CLT_ROTAS AS ${rotas}`);
     await dba.execute(`CREATE OR REPLACE VIEW ${ESQUEMA}.WMS_CLT_NFENT AS ${notas}`);
@@ -215,14 +215,25 @@ test('pedido aberto por um usuário no Winthor: espera e tenta depois, sem trava
   assert.equal((await fonte.marcarPedidoConferido(300, () => null)).resultado, 'marcado');
 });
 
-test('quantidade mudada e pedido cancelado no Winthor depois do envio são percebidos', async () => {
-  await pedido(400, [[1, 10]]);
+test('pedido já marcado e alterado no Winthor: cancela no WMS, reenvia a versão nova e, se cancelado depois, cancela', async () => {
+  await pedido(400, [[1, 10], [1, 2]]);
   await lerPedidos(ctx());
   await enviar();
   await acompanharPedidos(ctx());
-  await dba.execute(`UPDATE ${ESQUEMA}.PCPEDI SET QT = 7 WHERE NUMPED = 400`);
+  await dba.execute(`UPDATE ${ESQUEMA}.PCPEDI SET QT = 7 WHERE NUMPED = 400 AND QT = 10`);
   await dba.commit();
-  assert.equal((await acompanharPedidos(ctx())).alteradosAposEnvio, 1);
+  const antigo = gw.documento('documentos-saida', 'WTH-PED-400')!;
+  assert.equal((await linhas(`SELECT LOCALIZACAOPEDIDO FROM ${ESQUEMA}.PCPEDC WHERE NUMPED = 400`))[0]!.LOCALIZACAOPEDIDO, 'WMS');
+  assert.equal((await acompanharPedidos(ctx())).substituidos, 1);
+  await enviar();
+  assert.equal(antigo.status, 9);
+  await acompanharPedidos(ctx());
+  await enviar();
+  const novo = gw.documento('documentos-saida', 'WTH-PED-400')!;
+  assert.notEqual(novo.id, antigo.id);
+  assert.deepEqual(novo.itens.map((i) => i.quantidade).sort(), [2, 7], 'as duas linhas do mesmo produto continuam separadas');
+  assert.deepEqual(fila.listarPendencias(), []);
+  assert.equal((await acompanharPedidos(ctx())).alteradosAposEnvio, 0);
   await dba.execute(`UPDATE ${ESQUEMA}.PCPEDC SET DTCANCEL = SYSDATE, POSICAO = 'C' WHERE NUMPED = 400`);
   await dba.commit();
   assert.equal((await acompanharPedidos(ctx())).cancelamentos, 1);

@@ -1,6 +1,6 @@
 /* =====================================================================
    CORE LogiTrack x Winthor — Fase A — Etapa E1
-   02_views_wms_clt.sql                                   versão 1.2
+   02_views_wms_clt.sql                                   versão 1.3
    Oracle 19 · tabelas do Winthor no schema {{ESQUEMA}} · filial {{FILIAL}}
 
    ONDE AS VIEWS SÃO CRIADAS
@@ -11,7 +11,7 @@
    {{ESQUEMA}}.WMS_CLT_* e UPDATE em {{ESQUEMA}}.PCPEDC.
 
    O QUE ESTE SCRIPT FAZ
-   Cria 11 views novas, todas com prefixo WMS_CLT_, que o conector do
+   Cria 12 views novas, todas com prefixo WMS_CLT_, que o conector do
    LogiTrack vai ler. Não altera nenhuma tabela e não mexe nas views
    antigas (WMS_PEDIDOSCAB, WMS_PRODUTOS etc.), que continuam como estão.
 
@@ -384,7 +384,9 @@ SELECT 'WTH-NFE-' || TO_CHAR(m.numtransent)                  AS documento_codigo
 
 
 /* ---------------------------------------------------------------------
-   9. WMS_CLT_PEDIDOS  (pedidos de venda + requisições a enviar)
+   9. WMS_CLT_PEDIDOS_TODOS e WMS_CLT_PEDIDOS  (pedidos de venda + requisições)
+   WMS_CLT_PEDIDOS_TODOS traz também o pedido já importado: o conector usa para
+   reenviar o pedido que foi alterado depois de ir ao WMS, sempre pelo NUMERO.
    Pedidos: mantidos os filtros atuais, como combinado —
      POSICAO IN ('L','M'), TIPOVENDA = 'VV', CONDVENDA = 10, filial {{FILIAL}} —
      e LOCALIZACAOPEDIDO IS NULL (ainda não importado pelo WMS).
@@ -403,7 +405,7 @@ SELECT 'WTH-NFE-' || TO_CHAR(m.numtransent)                  AS documento_codigo
      WMS_CARREGAMENTO deixa de ser necessária).
    - PRIORIDADE_WINTHOR mantém a regra antiga (ORIGEMPED = 'R' -> 0).
    --------------------------------------------------------------------- */
-CREATE OR REPLACE VIEW {{esquema}}.wms_clt_pedidos AS
+CREATE OR REPLACE VIEW {{esquema}}.wms_clt_pedidos_todos AS
 SELECT 'PED'                                                 AS origem,
        c.numped                                              AS numero,
        'WTH-PED-' || TO_CHAR(c.numped)                       AS codigo_erp,
@@ -423,7 +425,8 @@ SELECT 'PED'                                                 AS origem,
        CASE WHEN c.origemped = 'R' THEN 0 ELSE 1 END         AS prioridade_winthor,
        c.posicao                                             AS posicao,
        c.origemped                                           AS origemped,
-       (SELECT COUNT(*) FROM {{esquema}}.pcpedi i WHERE i.numped = c.numped) AS qtd_itens
+       (SELECT COUNT(*) FROM {{esquema}}.pcpedi i WHERE i.numped = c.numped) AS qtd_itens,
+       c.localizacaopedido                                   AS localizacaopedido
   FROM {{esquema}}.pcpedc c
   LEFT JOIN {{esquema}}.pcclientendent ent ON ent.codendentcli = c.codendentcli
   LEFT JOIN {{esquema}}.pcpraca  pr ON pr.codpraca   = COALESCE(ent.codpracaent, c.codpraca)
@@ -432,7 +435,6 @@ SELECT 'PED'                                                 AS origem,
   LEFT JOIN {{esquema}}.pcveicul v  ON v.codveiculo  = cg.codveiculo
   LEFT JOIN {{esquema}}.pcusuari u  ON u.codusur     = c.codusur
  WHERE c.posicao IN ('L', 'M')
-   AND c.localizacaopedido IS NULL
    AND TO_CHAR(c.codfilial) = '{{FILIAL}}'
    AND c.tipovenda = 'VV'
    AND c.condvenda = 10
@@ -456,11 +458,20 @@ SELECT 'REQ',
        r.situacao,
        CAST(NULL AS VARCHAR2(10)),
        (SELECT COUNT(*) FROM {{esquema}}.pcprereqmatconsumoi i
-         WHERE i.numprerequisicao = r.numprerequisicao)
+         WHERE i.numprerequisicao = r.numprerequisicao),
+       CAST(NULL AS VARCHAR2(20))
   FROM {{esquema}}.pcprereqmatconsumoc r
   LEFT JOIN {{esquema}}.pcempr e ON e.matricula = r.codfuncreq
  WHERE r.situacao = 'L'
    AND TO_CHAR(r.codfilial) = '{{FILIAL}}';
+
+/* Só o que ainda não foi importado pelo WMS: é o que o conector lê a cada minuto. */
+CREATE OR REPLACE VIEW {{esquema}}.wms_clt_pedidos AS
+SELECT origem, numero, codigo_erp, numero_pedido, codigo_parceiro_origem, parceiro_codigo_erp,
+       tipo_saida_codigo_erp, data_emissao, valor_pedido, rota_codigo_erp, numcar, placa, veiculo,
+       vendedor, prioridade_winthor, posicao, origemped, qtd_itens
+  FROM {{esquema}}.wms_clt_pedidos_todos
+ WHERE localizacaopedido IS NULL;
 
 
 /* ---------------------------------------------------------------------
@@ -520,7 +531,7 @@ SELECT 'PED'                                    AS origem,
             THEN 1 ELSE 0 END                   AS cancelado,
        (SELECT COUNT(*)  FROM {{esquema}}.pcpedi i WHERE i.numped = c.numped) AS qtd_itens,
        (SELECT SUM(i.qt) FROM {{esquema}}.pcpedi i WHERE i.numped = c.numped) AS soma_quantidade,
-       (SELECT SUM(ORA_HASH(TO_CHAR(i.codprod) || '|' || TO_CHAR(i.qt)))
+       (SELECT SUM(ORA_HASH(TO_CHAR(i.codprod) || '|' || TO_CHAR(i.numseq) || '|' || TO_CHAR(i.qt)))
           FROM {{esquema}}.pcpedi i WHERE i.numped = c.numped)              AS assinatura_itens
   FROM {{esquema}}.pcpedc c
  WHERE TO_CHAR(c.codfilial) = '{{FILIAL}}'

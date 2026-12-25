@@ -1,5 +1,20 @@
 # Histórico de versões
 
+## 0.7.0 · em desenvolvimento
+
+**Pedido alterado no Winthor**
+- Pedido ou requisição que muda depois de ir ao WMS é cancelado lá e reenviado sozinho, inteiro e conferido de novo. Vale para itens, quantidade, cliente, tipo e rota. Mudança só de observação, vendedor ou valor não desfaz a separação.
+- Se o WMS não deixa cancelar, por exemplo com a conferência já iniciada, o painel mostra o que mudou e o conector tenta de novo a cada 30 minutos.
+- Se o pedido volta ao que era, a troca é desfeita. Nota de entrada alterada continua virando pendência.
+- Precisa que a conexão no WMS permita reenviar pedido cancelado. `movimentos.reenviarAlterados: false` volta a só avisar.
+
+**Linhas do pedido**
+- Cada linha do pedido vai separada, com o seu número. Antes, o mesmo produto em duas linhas era somado.
+- A leitura de volta confere linha por linha.
+
+**Banco do Winthor**
+- Script 02 na versão 1.3: view nova `WMS_CLT_PEDIDOS_TODOS`. É preciso aplicar os scripts 02 e 04 de novo; o assistente mostra o que falta.
+
 ## 0.6.0 · em teste
 
 **Configuração dentro do aplicativo**

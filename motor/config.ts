@@ -65,6 +65,8 @@ export interface ConfigConector {
     nfEntrada: boolean;
     /** Grava LOCALIZACAOPEDIDO = 'WMS' no Winthor depois da conferência com o WMS. */
     marcarPedidos: boolean;
+    /** Pedido alterado no Winthor depois de ir ao WMS: cancela lá e envia de novo. Falso = só avisa. */
+    reenviarAlterados: boolean;
     intervaloPedidosSeg: number;
     intervaloSituacaoSeg: number;
     intervaloNfSeg: number;
@@ -203,6 +205,7 @@ export function validarConfig(bruto: Json, pastaBase: string, caminhoArquivo = '
       requisicoes: mov.requisicoes !== false,
       nfEntrada: mov.nfEntrada !== false,
       marcarPedidos: mov.marcarPedidos !== false,
+      reenviarAlterados: mov.reenviarAlterados !== false,
       intervaloPedidosSeg: numero(mov.intervaloPedidosSeg, 'movimentos.intervaloPedidosSeg', 60, 15, 3600),
       intervaloSituacaoSeg: numero(mov.intervaloSituacaoSeg, 'movimentos.intervaloSituacaoSeg', 120, 30, 3600),
       intervaloNfSeg: numero(mov.intervaloNfSeg, 'movimentos.intervaloNfSeg', 120, 30, 3600),

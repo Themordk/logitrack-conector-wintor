@@ -49,7 +49,7 @@ export function tarefasMovimentos(cfg: ConfigConector): Tarefa[] {
     tarefas.push({
       nome: 'situacao-pedidos', titulo: 'Cancelamento e mudança de pedidos', intervaloMs: m.intervaloSituacaoSeg * 1000,
       async executar(ctx) {
-        await exigir(ctx, 'PEDIDOS_SITUACAO', 'PEDIDOS_ITEM');
+        await exigir(ctx, 'PEDIDOS_SITUACAO', 'PEDIDOS_ITEM', 'PEDIDOS_TODOS');
         await acompanharPedidos(contexto(ctx));
       },
     });

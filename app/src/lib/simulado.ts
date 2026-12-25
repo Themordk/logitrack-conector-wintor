@@ -10,9 +10,9 @@ const rotina = (nome: string, titulo: string, intervaloMs: number, haMs: number,
 
 const base: StatusGeral = {
   indicador: { nivel: 'atencao', titulo: 'Com pendências', detalhe: '3 documentos precisam de atenção.' },
-  servico: 'rodando', erro: null, versaoApp: '0.6.0', computador: 'SRV-INTEGRACAO',
+  servico: 'rodando', erro: null, versaoApp: '0.7.0', computador: 'SRV-INTEGRACAO',
   conector: {
-    versao: '0.6.0', fase: 'rodando', mensagem: '', computador: 'SRV-INTEGRACAO', ambiente: 'homologacao', modo: 'normal', configuracao: '', filial: '1', movimentosAtivos: true,
+    versao: '0.7.0', fase: 'rodando', mensagem: '', computador: 'SRV-INTEGRACAO', ambiente: 'homologacao', modo: 'normal', configuracao: '', filial: '1', movimentosAtivos: true,
     oracle: { conectado: true, versao: '19.18.0.0.0', erro: null, desde: agora - 300 * min },
     wms: { conectado: true, chaveRecusada: false, pausadoPorFalha: false },
     fila: { aguardando: 4, emQuarentena: 1, pendencias: 2, conferenciasPendentes: 1, notasEmObservacao: 2, maisAntigaMs: 40_000 },

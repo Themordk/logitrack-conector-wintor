@@ -1,6 +1,6 @@
 [package]
 name = "core-logitrack-conector"
-version = "0.6.0"
+version = "0.7.0"
 description = "CORE LogiTrack - Conector Winthor: janela, ícone na bandeja e ponte com o serviço"
 authors = ["CORE LogiTrack"]
 edition = "2021"

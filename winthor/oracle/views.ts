@@ -1,5 +1,5 @@
 /**
- * As views WMS_CLT_* (script 02_views_wms_clt.sql, versão 1.2) e os campos que o conector espera.
+ * As views WMS_CLT_* (script 02_views_wms_clt.sql, versão 1.3) e os campos que o conector espera.
  *
  * O assistente e o diagnóstico conferem esta lista contra o banco: view que não foi criada,
  * campo que falta ou veio com o tipo errado aparece antes de virar erro de envio, com o que o
@@ -24,6 +24,13 @@ export interface DefinicaoView {
 }
 
 const CODIGO = 'Código único que o conector usa no WMS';
+
+const CABECALHO_PEDIDO = {
+  ORIGEM: 'Se é pedido ou requisição', NUMERO: 'Número no Winthor', CODIGO_ERP: CODIGO, NUMERO_PEDIDO: 'Número que aparece no WMS', PARCEIRO_CODIGO_ERP: 'Cliente do pedido',
+  TIPO_SAIDA_CODIGO_ERP: 'Tipo de saída no WMS', DATA_EMISSAO: 'Data do pedido', VALOR_PEDIDO: 'Valor do pedido', ROTA_CODIGO_ERP: 'Rota de entrega', NUMCAR: 'Número da carga', PLACA: 'Placa do veículo',
+  VEICULO: 'Veículo', VENDEDOR: 'Vendedor', PRIORIDADE_WINTHOR: 'Prioridade do pedido', POSICAO: 'Situação do pedido no Winthor', QTD_ITENS: 'Quantidade de itens, usada para conferir se todos vieram',
+};
+const EXTRAS_PEDIDO = { CODIGO_PARCEIRO_ORIGEM: 'Código do cliente no Winthor', ORIGEMPED: 'Canal que gerou o pedido' };
 
 export const VIEWS: DefinicaoView[] = [
   { nome: 'WMS_CLT_TIPOS_MOVIMENTO', titulo: 'Tipos de entrada e de saída', teste: 'ROWNUM <= 1',
@@ -67,20 +74,17 @@ export const VIEWS: DefinicaoView[] = [
     },
     extras: { DOCUMENTO_CODIGO_ERP: 'Nota a que o item pertence', VALOR_UNITARIO: 'Valor unitário' },
     tipos: { NUMTRANSENT: 'numero', QUANTIDADE: 'numero' } },
-  { nome: 'WMS_CLT_PEDIDOS', titulo: 'Pedidos de venda e requisições', teste: 'ROWNUM <= 1',
-    campos: {
-      ORIGEM: 'Se é pedido ou requisição', NUMERO: 'Número no Winthor', CODIGO_ERP: CODIGO, NUMERO_PEDIDO: 'Número que aparece no WMS', PARCEIRO_CODIGO_ERP: 'Cliente do pedido',
-      TIPO_SAIDA_CODIGO_ERP: 'Tipo de saída no WMS', DATA_EMISSAO: 'Data do pedido', VALOR_PEDIDO: 'Valor do pedido', ROTA_CODIGO_ERP: 'Rota de entrega', NUMCAR: 'Número da carga', PLACA: 'Placa do veículo',
-      VEICULO: 'Veículo', VENDEDOR: 'Vendedor', PRIORIDADE_WINTHOR: 'Prioridade do pedido', POSICAO: 'Situação do pedido no Winthor', QTD_ITENS: 'Quantidade de itens, usada para conferir se todos vieram',
-    },
-    extras: { CODIGO_PARCEIRO_ORIGEM: 'Código do cliente no Winthor', ORIGEMPED: 'Canal que gerou o pedido' },
+  { nome: 'WMS_CLT_PEDIDOS', titulo: 'Pedidos de venda e requisições a enviar', teste: 'ROWNUM <= 1',
+    campos: CABECALHO_PEDIDO, extras: EXTRAS_PEDIDO, tipos: { NUMERO: 'numero', DATA_EMISSAO: 'data', QTD_ITENS: 'numero' } },
+  { nome: 'WMS_CLT_PEDIDOS_TODOS', titulo: 'Pedidos já importados, para reenviar o que foi alterado', teste: "ORIGEM = 'PED' AND NUMERO = -1",
+    campos: { ...CABECALHO_PEDIDO, LOCALIZACAOPEDIDO: 'Marca de pedido já importado pelo WMS' }, extras: EXTRAS_PEDIDO,
     tipos: { NUMERO: 'numero', DATA_EMISSAO: 'data', QTD_ITENS: 'numero' } },
   { nome: 'WMS_CLT_PEDIDOS_ITEM', titulo: 'Itens dos pedidos', teste: "ORIGEM = 'PED' AND NUMERO = -1",
     campos: {
-      ORIGEM: 'Se é pedido ou requisição', NUMERO: 'Número no Winthor', CODPROD: 'Código do produto no Winthor', PRODUTO_CODIGO_ERP: 'Produto no WMS', QUANTIDADE: 'Quantidade do item', VALOR_TOTAL: 'Valor total do item',
+      ORIGEM: 'Se é pedido ou requisição', NUMERO: 'Número no Winthor', SEQ: 'Número da linha do item, usado para separar linhas do mesmo produto', CODPROD: 'Código do produto no Winthor', PRODUTO_CODIGO_ERP: 'Produto no WMS', QUANTIDADE: 'Quantidade do item', VALOR_TOTAL: 'Valor total do item',
     },
-    extras: { DOCUMENTO_CODIGO_ERP: 'Pedido a que o item pertence', SEQ: 'Número da linha do item, que será usado no corte', VALOR_UNITARIO: 'Valor unitário' },
-    tipos: { NUMERO: 'numero', QUANTIDADE: 'numero' } },
+    extras: { DOCUMENTO_CODIGO_ERP: 'Pedido a que o item pertence', VALOR_UNITARIO: 'Valor unitário' },
+    tipos: { NUMERO: 'numero', QUANTIDADE: 'numero', SEQ: 'numero' } },
   { nome: 'WMS_CLT_PEDIDOS_SITUACAO', titulo: 'Cancelamento e mudança dos pedidos', teste: "ORIGEM = 'PED' AND NUMERO = -1",
     campos: {
       ORIGEM: 'Se é pedido ou requisição', NUMERO: 'Número no Winthor', CODIGO_ERP: CODIGO, POSICAO: 'Situação do pedido no Winthor', LOCALIZACAOPEDIDO: 'Marca de pedido já importado pelo WMS',

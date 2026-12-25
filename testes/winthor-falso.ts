@@ -2,7 +2,7 @@
 import { VIEWS } from '../winthor/oracle/views.js';
 import type { EstadoPedidoWinthor, FonteDados, Linha, ResultadoMarcacao } from '../winthor/oracle/fonte.js';
 
-export interface ItemW { codprod: number; qt: number; pvenda?: number }
+export interface ItemW { seq?: number; codprod: number; qt: number; pvenda?: number }
 export interface PedidoW {
   origem: 'PED' | 'REQ';
   numero: number;
@@ -54,7 +54,7 @@ export class WinthorFalso implements FonteDados {
 
   private itensLinhas(p: PedidoW): Linha[] {
     return p.itens.map((i, k) => ({
-      ORIGEM: p.origem, NUMERO: p.numero, SEQ: k + 1, CODPROD: i.codprod, PRODUTO_CODIGO_ERP: `WTH-PROD-${i.codprod}`,
+      ORIGEM: p.origem, NUMERO: p.numero, SEQ: i.seq ?? k + 1, CODPROD: i.codprod, PRODUTO_CODIGO_ERP: `WTH-PROD-${i.codprod}`,
       QUANTIDADE: i.qt, VALOR_UNITARIO: i.pvenda ?? 1, VALOR_TOTAL: i.qt * (i.pvenda ?? 1),
     }));
   }
@@ -75,6 +75,10 @@ export class WinthorFalso implements FonteDados {
         .filter((p) => !('n0' in b) || this.numeros(b).includes(p.numero))
         .filter((p) => (p.origem === 'PED' ? ['L', 'M'].includes(p.posicao) && p.localizacao === null && !p.dtcancel : p.posicao === 'L'))
         .map((p) => this.cab(p)) as T[];
+    }
+    if (view === 'WMS_CLT_PEDIDOS_TODOS') {
+      return todos.filter((p) => p.origem === b.origem && this.numeros(b).includes(p.numero) && !p.dtcancel && ['L', 'M'].includes(p.posicao))
+        .map((p) => ({ ...this.cab(p), LOCALIZACAOPEDIDO: p.localizacao })) as unknown as T[];
     }
     if (view === 'WMS_CLT_PEDIDOS_ITEM') {
       const ns = this.numeros(b);

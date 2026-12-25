@@ -281,6 +281,11 @@ const ANTERIOR_ABERTA = `EXISTS (
      AND o.estado NOT IN ('ENVIADO','DESCARTADO')
      AND NOT (m.operacao = 'cancelar' AND o.estado = 'QUARENTENA'))`;
 
+/** Origem do cancelamento que troca a versão do documento: o conector cancela e envia a nova. */
+export const ORIGEM_SUBSTITUICAO = 'substituicao';
+/** Idem, quando o que mudou foi o cabeçalho (cliente, tipo ou rota). */
+export const ORIGEM_SUBSTITUICAO_CABECALHO = 'substituicao-cabecalho';
+
 export class Fila {
   readonly db: DatabaseSync;
   /**
@@ -468,6 +473,10 @@ export class Fila {
           WHERE entidade = ? AND operacao = 'upsert' AND estado NOT IN ('ENVIADO','DESCARTADO')`,
       )
       .all(entidade) as never;
+  }
+
+  agora(): number {
+    return this.relogio();
   }
 
   registroDe(entidade: Entidade, chave: string): { hash: string; id_logitrack: string | null; cancelado_em: number | null } | undefined {
@@ -779,6 +788,9 @@ export class Fila {
           )
           .run(m.entidade, m.chave, m.codigo_erp, m.hash, r.idLogitrack ?? null, r.statusResposta, r.requestId, agora);
       } else {
+        // Conferência, marcação e pendências da versão cancelada não valem mais.
+        this.sql(`UPDATE mensagem SET pos_pendente = 0 WHERE entidade = ? AND chave = ? AND id < ? AND pos_pendente <> 0`).run(m.entidade, m.chave, m.id);
+        this.resolverPendencia(m.entidade, m.chave);
         // Versões antigas paradas em quarentena ficaram obsoletas com o cancelamento.
         this.sql(
             `UPDATE mensagem SET estado = 'DESCARTADO', erro_codigo = 'SUBSTITUIDO_POR_CANCELAMENTO', atualizado_em = ?
@@ -986,7 +998,8 @@ export class Fila {
            JOIN mensagem m ON m.id = (SELECT MAX(x.id) FROM mensagem x WHERE x.entidade = r.entidade AND x.chave = r.chave
                                         AND x.operacao = 'upsert' AND x.estado = 'ENVIADO')
           WHERE r.entidade = ? AND r.cancelado_em IS NULL
-            AND NOT EXISTS (SELECT 1 FROM acompanhamento a WHERE a.entidade = r.entidade AND a.chave = r.chave)
+            AND NOT EXISTS (SELECT 1 FROM acompanhamento a WHERE a.entidade = r.entidade AND a.chave = r.chave
+                             AND a.hash = r.hash AND (a.encerrado_em IS NULL OR a.encerrado_em >= r.enviado_em))
           LIMIT ?`,
       )
       .all(entidade, limite) as { chave: string; hash: string; payload: string }[];
@@ -999,8 +1012,7 @@ export class Fila {
         `INSERT INTO acompanhamento (entidade, chave, origem, numero, payload, hash, assinatura, desde)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT (entidade, chave) DO UPDATE SET payload = excluded.payload, hash = excluded.hash,
-           assinatura = COALESCE(excluded.assinatura, acompanhamento.assinatura), encerrado_em = NULL, motivo_fim = NULL,
-           ausente_ciclos = 0`,
+           assinatura = excluded.assinatura, encerrado_em = NULL, motivo_fim = NULL, ausente_ciclos = 0, desde = excluded.desde`,
       )
       .run(a.entidade, a.chave, a.origem, a.numero, this.cifra.cifrar(JSON.stringify(a.payload)), a.hash, a.assinatura ?? null, agora);
   }
@@ -1040,6 +1052,30 @@ export class Fila {
     if (campos.ausente_ciclos !== undefined) {
       this.sql(`UPDATE acompanhamento SET ausente_ciclos = ?, verificado_em = ? WHERE entidade = ? AND chave = ?`).run(campos.ausente_ciclos, agora, entidade, chave);
     }
+  }
+
+  /**
+   * O próprio conector mudou o documento no ERP (ex.: corte feito no WMS e gravado no pedido):
+   * o que o WMS tem passa a ser este conteúdo, e a mudança não é confundida com uma do cliente.
+   */
+  adotarConteudo(entidade: Entidade, chave: string, payload: unknown): void {
+    this.sql(`UPDATE acompanhamento SET payload = ?, assinatura = NULL WHERE entidade = ? AND chave = ? AND encerrado_em IS NULL`)
+      .run(this.cifra.cifrar(JSON.stringify(payload)), entidade, chave);
+  }
+
+  /** Último cancelamento pedido para trocar a versão do documento no WMS (ver ORIGEM_SUBSTITUICAO). */
+  ultimaSubstituicao(entidade: Entidade, chave: string): Mensagem | undefined {
+    const l = this.sql(`SELECT * FROM mensagem WHERE entidade = ? AND chave = ? AND operacao = 'cancelar' AND origem IN (?, ?) ORDER BY id DESC LIMIT 1`)
+      .get(entidade, chave, ORIGEM_SUBSTITUICAO, ORIGEM_SUBSTITUICAO_CABECALHO);
+    return l ? this.aberta(l) : undefined;
+  }
+
+  /** Acompanhados que o WMS já cancelou e ainda não receberam a versão nova. */
+  aguardandoReenvio(entidade: Entidade): Set<string> {
+    return new Set((this.sql(
+        `SELECT a.chave FROM acompanhamento a JOIN registro r ON r.entidade = a.entidade AND r.chave = a.chave
+          WHERE a.entidade = ? AND a.encerrado_em IS NULL AND r.cancelado_em IS NOT NULL`,
+      ).all(entidade) as { chave: string }[]).map((l) => l.chave));
   }
 
   encerrarAcompanhamento(entidade: Entidade, chave: string, motivo: string): void {

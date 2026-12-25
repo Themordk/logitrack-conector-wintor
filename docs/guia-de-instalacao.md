@@ -22,7 +22,7 @@ Abra o aplicativo. No primeiro uso, ele mostra o assistente de configuração. S
 O responsável pelo banco aplica, nesta ordem:
 
 1. `01_precheck_colunas.sql`: só leitura. O passo 1 precisa voltar **zero linhas**.
-2. `02_views_wms_clt.sql`: cria as 11 views `WMS_CLT_*`. Não altera tabelas.
+2. `02_views_wms_clt.sql`: cria as 12 views `WMS_CLT_*`. Não altera tabelas.
 3. `04_usuario_conector.sql`: cria o usuário do conector. **Troque a senha** marcada no script.
 
 Os scripts `03` e `05` são conferências, só de leitura, para validar os dados com o cliente.

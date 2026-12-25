@@ -11,8 +11,9 @@
  *    conector conhece (aceitos pelo WMS ou ainda na fila):
  *    - cancelado ou excluído no Winthor  -> cancela no WMS (ou descarta, se ainda não foi);
  *    - faturado (posição F)              -> encerra o acompanhamento;
- *    - itens mudaram depois do aceite    -> pendência PEDIDO_ALTERADO_APOS_ENVIO (uma pessoa
- *      decide; o tratamento automático de alteração depende de respostas do cliente).
+ *    - itens mudaram depois do aceite    -> cancela no WMS e, com o cancelamento aceito, lê o
+ *      pedido inteiro de novo e envia a versão nova. Se o WMS não deixa cancelar (conferência
+ *      já começou), abre pendência com as diferenças e tenta de novo a cada 30 min.
  *
  * 3. lerNfEntrada (120 s) — NFs com entrada nos últimos N dias (janela móvel), mais as já
  *    enviadas em acompanhamento (para perceber cancelamento depois que saem da janela).
@@ -23,11 +24,11 @@
  *
  * Regra que vale para todos: documento que o WMS JÁ ACEITOU nunca é reenviado como se fosse
  * novo. O WMS responderia "already_exists" sem aplicar a mudança, e a divergência ficaria
- * escondida. Mudança depois do aceite vira pendência.
+ * escondida. Pedido alterado passa antes pelo cancelamento; nota alterada vira pendência.
  */
 import type { ConfigConector } from '../../motor/config.js';
 import { dependenciasDoPayload, PRIORIDADE, type Entidade } from '../../motor/contrato.js';
-import type { Fila } from '../../motor/fila/fila.js';
+import { ORIGEM_SUBSTITUICAO, ORIGEM_SUBSTITUICAO_CABECALHO, type Fila } from '../../motor/fila/fila.js';
 import type { Logger } from '../../motor/log.js';
 import type { FonteDados, Linha } from '../oracle/fonte.js';
 import { lerNaMesmaFoto, type LeitorErp } from '../../motor/fonte.js';
@@ -35,8 +36,11 @@ import { hashConteudo } from '../../motor/util.js';
 import {
   consolidarItens,
   diferencasItens,
+  itensDoPedido,
   mapearNfEntrada,
   mapearPedido,
+  mudancasNoCabecalho,
+  mudancasNosItens,
   origemDoCodigo,
   quantidadesPorProduto,
   type DocumentoMapeado,
@@ -48,6 +52,8 @@ const BLOCO_IN = 500;
 const CICLOS_AUSENTE_PARA_EXCLUIR = 2;
 /** Pedido/requisição aceito é acompanhado (cancelamento, alteração) por até 60 dias ou até faturar. */
 const DIAS_ACOMPANHAMENTO_SAIDA = 60;
+/** O WMS recusou cancelar a versão antiga: nova tentativa depois deste tempo. */
+const ESPERA_APOS_RECUSA_MS = 30 * 60_000;
 
 /** Pendências de conteúdo que somem sozinhas quando o documento é lido de novo sem o problema. */
 const PENDENCIAS_DE_CONTEUDO = ['DOCUMENTO_INCOMPLETO', 'DOCUMENTO_SEM_ITENS', 'ITEM_QUANTIDADE_INVALIDA', 'NF_OPERACOES_MISTURADAS', 'LEITURA_INCOMPLETA'];
@@ -70,11 +76,13 @@ export interface ContagemMovimentos {
   retidos: number;
   alteradosAposEnvio: number;
   cancelamentos: number;
+  /** Pedidos alterados no Winthor que começaram a ser trocados no WMS. */
+  substituidos: number;
   /** Notas vistas pela primeira vez (ou ainda mudando): saem quando vierem iguais em duas leituras. */
   emObservacao: number;
 }
 
-const nova = (): ContagemMovimentos => ({ lidos: 0, novos: 0, atualizados: 0, semMudanca: 0, retidos: 0, alteradosAposEnvio: 0, cancelamentos: 0, emObservacao: 0 });
+const nova = (): ContagemMovimentos => ({ lidos: 0, novos: 0, atualizados: 0, semMudanca: 0, retidos: 0, alteradosAposEnvio: 0, cancelamentos: 0, substituidos: 0, emObservacao: 0 });
 
 function blocos<T>(lista: T[], n = BLOCO_IN): T[][] {
   const r: T[][] = [];
@@ -128,10 +136,27 @@ function processarDocumento(ctx: ContextoMovimentos, d: DocumentoMapeado, c: Con
   if (reg && reg.cancelado_em === null) {
     if (reg.hash === hashConteudo(d.payload)) {
       c.semMudanca++;
-      fila.resolverPendencia(d.entidade, d.codigoErp, 'DOCUMENTO_ALTERADO_APOS_ENVIO');
+      if (d.entidade === 'documento_saida') desistirDaSubstituicao(fila, d.codigoErp);
+      else fila.resolverPendencia(d.entidade, d.codigoErp, 'DOCUMENTO_ALTERADO_APOS_ENVIO');
       // Pedido aceito que continua na view de pendentes = ainda sem marcação no Winthor.
       if (d.origem === 'PED' && ctx.cfg.modo !== 'simulacao' && ctx.cfg.movimentos.marcarPedidos && fila.reativarPosSeOrfao(d.entidade, d.codigoErp)) {
         ctx.log.info('marcacao.reativada', { chave: d.codigoErp, mensagem: 'Pedido aceito pelo WMS e ainda sem marcação no Winthor: marcação reagendada.' });
+      }
+    } else if (d.entidade === 'documento_saida') {
+      const aceito = conteudoNoWms(fila, d.entidade, d.codigoErp, reg.hash);
+      const cabecalho = aceito ? mudancasNoCabecalho(aceito, d.payload) : [];
+      const mudou = aceito ? [...cabecalho, ...mudancasNosItens(itensDoConteudo(aceito), itensDoConteudo(d.payload))] : [];
+      if (!aceito) {
+        // Sem saber o que foi enviado, não cancela por conta própria.
+        c.alteradosAposEnvio++;
+        registrarAlteracao(ctx, d.entidade, d.codigoErp, d.payload);
+      } else if (mudou.length) {
+        c.alteradosAposEnvio++;
+        substituir(ctx, d.codigoErp, mudou, c, cabecalho.length > 0);
+      } else {
+        // Só observação, vendedor ou valor: não justifica desfazer a separação.
+        c.semMudanca++;
+        desistirDaSubstituicao(fila, d.codigoErp);
       }
     } else {
       c.alteradosAposEnvio++;
@@ -192,7 +217,83 @@ async function lerDocumentos(
   return docs.flatMap((d) => (d.pendencia?.codigo === 'LEITURA_INCOMPLETA' ? [denovo.get(d.codigoErp)].filter((x) => x !== undefined) : [d]));
 }
 
-/** Mudança num documento que o WMS já aceitou: uma pessoa decide (ver cabeçalho). */
+/** O que o WMS tem deste documento, segundo o conector. */
+function conteudoNoWms(fila: Fila, entidade: Entidade, chave: string, hash: string): Record<string, unknown> | undefined {
+  const a = fila.listarAcompanhamentoDe(entidade, chave);
+  return a?.hash === hash ? a.payload : fila.ultimoPayloadEnviado(entidade, chave);
+}
+
+const itensDoConteudo = (p: Record<string, unknown>) => (p.itens as Parameters<typeof mudancasNosItens>[0]) ?? [];
+const resumir = (dif: string[]) => `${dif.slice(0, 15).join('; ')}${dif.length > 15 ? ` (+${dif.length - 15})` : ''}`;
+
+/**
+ * Pedido alterado no Winthor depois de aceito: pede o cancelamento da versão que está no WMS. A
+ * versão nova só é enviada depois do cancelamento aceito (ver reenviarCancelados). Pode ser
+ * chamada a cada ciclo: não repete o que já está em andamento.
+ */
+function substituir(ctx: ContextoMovimentos, chave: string, mudou: string[], c: ContagemMovimentos, cabecalho = false): void {
+  const { fila } = ctx;
+  const entidade = 'documento_saida' as const;
+  const pendencia = (texto: string) => {
+    const r = fila.registrarPendencia({ entidade, chave, codigo: 'DOCUMENTO_ALTERADO_APOS_ENVIO', mensagem: `Pedido alterado no Winthor depois de aceito pelo WMS. ${texto} Mudou: ${resumir(mudou)}.` });
+    if (r === 'nova') ctx.log.warn('movimento.alterado_apos_envio', { entidade, chave, diferencas: mudou.slice(0, 15) });
+  };
+  if (!ctx.cfg.movimentos.reenviarAlterados) return pendencia('O WMS continua com a versão anterior; ajuste no WMS ou cancele e reenvie.');
+
+  const recusado = (motivo: string | null) => pendencia(`O WMS não deixou cancelar a versão anterior, e continua com ela${motivo ? ` (${motivo})` : ''}. O conector tenta de novo a cada 30 minutos.`);
+  const s = fila.ultimaSubstituicao(entidade, chave);
+  if (s?.estado === 'QUARENTENA') {
+    // Sai da lista de recusados: quem conta a história é a pendência, com as diferenças.
+    fila.descartar(s.id, s.erro_codigo ?? 'CANCELAMENTO_RECUSADO', s.erro_mensagem ?? '');
+    return recusado(s.erro_mensagem);
+  }
+  if (s && !['ENVIADO', 'DESCARTADO'].includes(s.estado)) return; // cancelamento a caminho
+  if (s?.estado === 'DESCARTADO' && s.erro_codigo !== ALTERACAO_DESFEITA && fila.agora() - s.atualizado_em < ESPERA_APOS_RECUSA_MS) return recusado(s.erro_mensagem);
+
+  const r = fila.enfileirarCancelamento({ entidade, codigoErp: chave, motivo: 'Pedido alterado no Winthor. A versão nova será enviada em seguida.', origem: cabecalho ? ORIGEM_SUBSTITUICAO_CABECALHO : ORIGEM_SUBSTITUICAO });
+  if (r === 'novo') {
+    c.substituidos++;
+    ctx.log.info('movimento.substituicao', { chave, mudou: mudou.slice(0, 15) });
+  }
+}
+
+const ALTERACAO_DESFEITA = 'ALTERACAO_DESFEITA';
+
+/**
+ * O Winthor voltou a ser igual ao WMS: o cancelamento que ainda não saiu perde o motivo.
+ * `soItens`: quem chamou só comparou os itens, então não desfaz troca pedida pelo cabeçalho.
+ */
+function desistirDaSubstituicao(fila: Fila, chave: string, soItens = false): void {
+  const s = fila.ultimaSubstituicao('documento_saida', chave);
+  if (soItens && s?.origem === ORIGEM_SUBSTITUICAO_CABECALHO && s.estado !== 'ENVIADO' && s.erro_codigo !== ALTERACAO_DESFEITA) return;
+  if (s && ['PENDENTE', 'RETENTATIVA', 'QUARENTENA'].includes(s.estado)) fila.descartar(s.id, ALTERACAO_DESFEITA, 'O pedido voltou no Winthor ao que o WMS já tinha.');
+  fila.resolverPendencia('documento_saida', chave, 'DOCUMENTO_ALTERADO_APOS_ENVIO');
+}
+
+/** Cancelados no WMS por causa de alteração: lê o pedido inteiro, já marcado ou não, e envia. */
+async function reenviarCancelados(ctx: ContextoMovimentos, numeros: { origem: string; numero: number }[], c: ContagemMovimentos): Promise<void> {
+  const s = ctx.cfg.oracle.schema;
+  for (const origem of ['PED', 'REQ']) {
+    for (const bloco of blocos(numeros.filter((n) => n.origem === origem).map((n) => n.numero))) {
+      const docs = await lerDocumentos(ctx, async (leitor, soEstes) => {
+        const inn = inNumeros('NUMERO', soEstes ?? bloco);
+        const cabs = await leitor.consultar(`SELECT * FROM ${s}.WMS_CLT_PEDIDOS_TODOS WHERE ORIGEM = :origem AND ${inn.sql}`, { origem, ...inn.binds });
+        if (!cabs.length) return [];
+        const itens = await itensPorNumero(ctx, leitor, 'WMS_CLT_PEDIDOS_ITEM', 'NUMERO', 'ORIGEM = :origem', { origem }, cabs.map((l) => Number(l.NUMERO)));
+        return cabs.map((cab) => ({ cab, itens: itens.get(Number(cab.NUMERO)) ?? [] }));
+      }, (l) => mapearPedido(l.cab, l.itens));
+      // Quem não veio saiu de liberado (L ou M): espera voltar.
+      ctx.fila.emTransacao(() => {
+        for (const d of docs) {
+          processarDocumento(ctx, d, c, PRIORIDADE.PEDIDO);
+          if (!d.pendencia) ctx.fila.resolverPendencia('documento_saida', d.codigoErp, 'DOCUMENTO_ALTERADO_APOS_ENVIO');
+        }
+      });
+    }
+  }
+}
+
+/** Mudança numa nota que o WMS já aceitou: uma pessoa decide (ver cabeçalho). */
 function registrarAlteracao(ctx: ContextoMovimentos, entidade: Entidade, chave: string, payloadNovo: Record<string, unknown>): void {
   const aceito = ctx.fila.listarAcompanhamentoDe(entidade, chave)?.payload ?? ctx.fila.ultimoPayloadEnviado(entidade, chave);
   const itens = (p: Record<string, unknown> | undefined) =>
@@ -280,6 +381,8 @@ export async function acompanharPedidos(ctx: ContextoMovimentos): Promise<Contag
     if (o && !alvos.has(d.chave)) alvos.set(d.chave, { origem: o.origem, numero: o.numero, aceito: false, ausentes: 0, assinatura: null });
   }
   if (alvos.size === 0) return c;
+  const aguardandoReenvio = fila.aguardandoReenvio('documento_saida');
+  const paraReenviar: { origem: string; numero: number }[] = [];
 
   for (const origem of ['PED', 'REQ']) {
     const daOrigem = [...alvos.entries()].filter(([, a]) => a.origem === origem);
@@ -288,9 +391,9 @@ export async function acompanharPedidos(ctx: ContextoMovimentos): Promise<Contag
 
     // Itens só dos que mudaram de assinatura (evita ler itens de todos a cada ciclo).
     const mudaram: number[] = [];
-    for (const [, a] of daOrigem) {
+    for (const [chaveDe, a] of daOrigem) {
       const sit = situacao.get(a.numero)?.[0];
-      if (sit && a.aceito && Number(sit.CANCELADO) !== 1 && String(sit.ASSINATURA_ITENS ?? '') !== (a.assinatura ?? '')) mudaram.push(a.numero);
+      if (sit && a.aceito && Number(sit.CANCELADO) !== 1 && !aguardandoReenvio.has(chaveDe) && String(sit.ASSINATURA_ITENS ?? '') !== (a.assinatura ?? '')) mudaram.push(a.numero);
     }
     const itens = mudaram.length ? await itensPorNumero(ctx, ctx.oracle, 'WMS_CLT_PEDIDOS_ITEM', 'NUMERO', 'ORIGEM = :origem', { origem }, mudaram) : new Map<number, Linha[]>();
 
@@ -312,32 +415,42 @@ export async function acompanharPedidos(ctx: ContextoMovimentos): Promise<Contag
         }
         if (!a.aceito) continue;
         if (String(sit.POSICAO ?? '') === 'F') {
+          if (aguardandoReenvio.has(chave)) {
+            fila.registrarPendencia({
+              entidade: 'documento_saida', chave, codigo: 'PEDIDO_FATURADO_FORA_DO_WMS',
+              mensagem: 'O pedido foi alterado e faturado no Winthor antes de a versão nova chegar ao WMS, que está com ele cancelado. Confira a separação e a expedição deste pedido.',
+            });
+          }
           fila.encerrarAcompanhamento('documento_saida', chave, 'faturado no Winthor');
           continue;
         }
+        if (aguardandoReenvio.has(chave)) {
+          paraReenviar.push({ origem, numero: a.numero });
+          continue;
+        }
         const assinatura = String(sit.ASSINATURA_ITENS ?? '');
-        if (assinatura === (a.assinatura ?? '')) continue;
+        if (assinatura === (a.assinatura ?? '')) {
+          desistirDaSubstituicao(fila, chave, true);
+          continue;
+        }
+        // Itens e situação são lidas em momentos diferentes: se não batem, decide no próximo ciclo.
+        const lidos = itens.get(a.numero) ?? [];
+        if (sit.QTD_ITENS != null && Number(sit.QTD_ITENS) !== lidos.length) continue;
         // Assinatura nova (ou a primeira depois do aceite): confere os itens com o que o WMS tem.
-        const atuais = consolidarItens(itens.get(a.numero) ?? []).itens;
-        const doWinthor = quantidadesPorProduto(atuais.map((i) => ({ produto: i.produto_codigo_erp, quantidade: i.quantidade })));
-        const doWms = quantidadesPorProduto(((a.payload?.itens as { produto_codigo_erp: string; quantidade: number }[]) ?? [])
-          .map((i) => ({ produto: i.produto_codigo_erp, quantidade: i.quantidade })));
-        const dif = diferencasItens(doWms, doWinthor, { esperado: 'WMS', encontrado: 'Winthor' });
+        const atuais = (origem === 'PED' ? itensDoPedido(lidos) : consolidarItens(lidos)).itens;
+        const dif = mudancasNosItens(itensDoConteudo(a.payload ?? {}), atuais);
         if (dif.length) {
+          // Não adota a assinatura nova: se o Winthor voltar ao que o WMS tem, a troca é desfeita.
           c.alteradosAposEnvio++;
-          const r = fila.registrarPendencia({
-            entidade: 'documento_saida', chave, codigo: 'DOCUMENTO_ALTERADO_APOS_ENVIO',
-            mensagem: `Itens alterados no Winthor depois de aceito pelo WMS. O WMS continua com a versão anterior; ajuste no WMS ou cancele e reenvie. Itens: ${dif.slice(0, 15).join('; ')}${dif.length > 15 ? ` (+${dif.length - 15})` : ''}.`,
-          });
-          if (r === 'nova') ctx.log.warn('movimento.alterado_apos_envio', { entidade: 'documento_saida', chave, diferencas: dif.slice(0, 15) });
-          // Não adota a assinatura nova: se o Winthor voltar ao que o WMS tem, a pendência some.
+          substituir(ctx, chave, dif, c);
         } else {
-          fila.resolverPendencia('documento_saida', chave, 'DOCUMENTO_ALTERADO_APOS_ENVIO');
+          desistirDaSubstituicao(fila, chave, true);
           fila.atualizarAcompanhamento('documento_saida', chave, { assinatura });
         }
       }
     });
   }
+  if (paraReenviar.length) await reenviarCancelados(ctx, paraReenviar, c);
   if (c.cancelamentos || c.alteradosAposEnvio) ctx.log.info('movimento.situacao', { ...c });
   return c;
 }

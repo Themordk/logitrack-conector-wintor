@@ -1,7 +1,7 @@
 {
   "name": "conector-winthor-app",
   "private": true,
-  "version": "0.6.0",
+  "version": "0.7.0",
   "description": "Aplicativo do CORE LogiTrack - Conector Winthor (janela, bandeja e instalador)",
   "type": "module",
   "scripts": {

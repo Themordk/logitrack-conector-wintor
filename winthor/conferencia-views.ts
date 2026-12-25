@@ -101,8 +101,8 @@ export async function conferirViews(fonte: Fonte, esquema: string): Promise<Conf
 
   let filialDasViews: string | null = null;
   try {
-    const [t] = await fonte.consultar<{ TEXT: unknown }>(`SELECT text FROM all_views WHERE owner = :dono AND view_name = 'WMS_CLT_PEDIDOS'`, { dono: esquema });
-    filialDasViews = filialNoTexto(String(t?.TEXT ?? ''));
+    const textos = await fonte.consultar<{ TEXT: unknown }>(`SELECT text FROM all_views WHERE owner = :dono AND view_name IN ('WMS_CLT_PEDIDOS', 'WMS_CLT_PEDIDOS_TODOS')`, { dono: esquema });
+    filialDasViews = filialNoTexto(textos.map((t) => String(t.TEXT ?? '')).join('\n'));
   } catch {
     // sem acesso ao texto: a tela não compara
   }

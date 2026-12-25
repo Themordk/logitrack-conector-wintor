@@ -42,9 +42,9 @@ function banco(op: { sem?: string[]; tipos?: Record<string, string>; quebrada?: 
 test('views completas: tudo pronto, e a filial é lida de dentro da view', async () => {
   const c = await conferirViews(banco(), 'ERP');
   assert.equal(c.pronta, true);
-  assert.equal(c.views.length, 11);
+  assert.equal(c.views.length, 12);
   assert.equal(c.filialDasViews, '3');
-  assert.match(relatorioViews(c, { esquema: 'ERP', filial: '3', usuario: 'U', servidor: 's' }), /as 11 views estão completas/);
+  assert.match(relatorioViews(c, { esquema: 'ERP', filial: '3', usuario: 'U', servidor: 's' }), /as 12 views estão completas/);
 });
 
 test('views com problema: diz qual view falta, qual campo falta, o que ele traz e o tipo errado', async () => {
@@ -63,7 +63,7 @@ test('views com problema: diz qual view falta, qual campo falta, o que ele traz 
   assert.match(v('PEDIDOS').campos[2]!.para, /itens/);
 
   const r = relatorioViews(c, { esquema: 'ERP', filial: '4', usuario: 'LOGITRACK_CONECTOR', servidor: 'srv-erp' });
-  for (const esperado of [/3 de 11 views precisam de ajuste/, /WMS_CLT_NFENT_ITEM/, /Falta o campo QTD_ITENS/, /DATA_EMISSAO é VARCHAR2 e deveria ser data/, /filial 3, e a filial escolhida é a 4/, /02_views_wms_clt\.sql/, /NCM/]) assert.match(r, esperado);
+  for (const esperado of [/3 de 12 views precisam de ajuste/, /WMS_CLT_NFENT_ITEM/, /Falta o campo QTD_ITENS/, /DATA_EMISSAO é VARCHAR2 e deveria ser data/, /filial 3, e a filial escolhida é a 4/, /02_views_wms_clt\.sql/, /NCM/]) assert.match(r, esperado);
 });
 
 test('todo campo exigido existe no script que cria as views', async () => {
@@ -74,7 +74,7 @@ test('todo campo exigido existe no script que cria as views', async () => {
     const fim = sql.indexOf('CREATE OR REPLACE', i + 10);
     assert.match(sql.slice(i, fim < 0 ? undefined : fim), new RegExp(`\\b${x.COLUMN_NAME}\\b`), `${x.TABLE_NAME}.${x.COLUMN_NAME}`);
   }
-  assert.equal(filialNoTexto(sql.slice(sql.search(/VIEW\s+ERP\.WMS_CLT_PEDIDOS\b(?!_)/), sql.search(/VIEW\s+ERP\.WMS_CLT_PEDIDOS_ITEM/))), '7');
+  assert.equal(filialNoTexto(sql.slice(sql.search(/VIEW\s+ERP\.WMS_CLT_PEDIDOS_TODOS\b/), sql.search(/VIEW\s+ERP\.WMS_CLT_PEDIDOS_ITEM/))), '7');
 });
 
 test('leitura com view incompleta não acontece: a rotina para e diz o que falta', async () => {

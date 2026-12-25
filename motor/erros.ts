@@ -23,6 +23,7 @@ const lista: DefinicaoErro[] = [
   { codigo: 'GATEWAY_INDISPONIVEL', mensagem: 'LogiTrack fora do ar ou sobrecarregado; envios pausados e retomados sozinhos.', responsavel: 'suporte_logitrack', transitorio: true },
   { codigo: 'LIMITE_DE_TAXA', mensagem: 'O LogiTrack pediu para reduzir o ritmo (HTTP 429).', responsavel: 'suporte_logitrack', transitorio: true },
   { codigo: 'DOCUMENTO_EM_USO', mensagem: 'Documento em uso por um operador no WMS; nova tentativa em instantes.', responsavel: 'suporte_logitrack', transitorio: true },
+  { codigo: 'CANCELAMENTO_EM_ANDAMENTO', mensagem: 'O WMS ainda está cancelando a versão anterior; a nova vai em seguida.', responsavel: 'supervisor', transitorio: true },
   { codigo: 'ERRO_TEMPORARIO_BANCO', mensagem: 'Erro temporário no banco do LogiTrack.', responsavel: 'suporte_logitrack', transitorio: true },
   { codigo: 'ERRO_INTERNO_CONECTOR', mensagem: 'Erro inesperado no conector durante o envio; nova tentativa automática.', responsavel: 'suporte_logitrack', transitorio: true },
   { codigo: 'RESPOSTA_INVALIDA', mensagem: 'Resposta inesperada do LogiTrack (possível proxy ou página de erro no caminho).', responsavel: 'ti_cliente', transitorio: true },

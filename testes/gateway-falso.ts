@@ -44,7 +44,8 @@ export interface DocumentoWms {
   numero_pedido?: number;
   numero_nota?: string;
   status: number;
-  itens: { codigo_erp_produto: string; quantidade: number }[];
+  /** codigo_erp = código da linha no ERP, quando enviado. */
+  itens: { codigo_erp_produto: string; quantidade: number; codigo_erp?: string | null }[];
 }
 
 export class GatewayFalso {
@@ -63,6 +64,10 @@ export class GatewayFalso {
   /** Limite de lote forçado (simula servidor mais restrito). */
   limiteForcado: number | null = null;
   saudeOk = true;
+  /** Opção da conexão no WMS. */
+  permiteReenvioCancelado = true;
+  /** true = o WMS aceita o cancelamento e só conclui depois (conferência em andamento). */
+  cancelamentoDemorado = false;
   /** entidade (segmento da URL) -> codigo_erp -> id */
   gravados = new Map<string, Map<string, string>>();
   /** Respostas do cancelamento por codigo_erp (FIFO). */
@@ -156,7 +161,7 @@ export class GatewayFalso {
             [itensChave]: d.itens.slice(0, this.maxLinhasConsulta).map((i) => ({
               id: randomUUID(), produto_id: this.gravados.get('produtos')?.get(i.codigo_erp_produto) ?? randomUUID(), quantidade: i.quantidade,
               // Como no WMS real: só o item de pedido traz o nosso código.
-              ...(partesGet[1] === 'documentos-saida' ? { codigo_erp_produto: i.codigo_erp_produto } : {}),
+              ...(partesGet[1] === 'documentos-saida' ? { codigo_erp_produto: i.codigo_erp_produto, codigo_erp: i.codigo_erp ?? null } : {}),
             })) },
         });
       }
@@ -208,15 +213,28 @@ export class GatewayFalso {
           const docs = this.documentos.get(entidade) ?? new Map<string, DocumentoWms>();
           this.documentos.set(entidade, docs);
           const existente = docs.get(it.codigo_erp);
+          if (existente?.status === 9 && !this.permiteReenvioCancelado) {
+            return { codigo_erp: it.codigo_erp, ...extra, status: 'already_exists', id: existente.id, status_documento: 9 };
+          }
           if (existente && existente.status !== 9) {
             return { codigo_erp: it.codigo_erp, ...extra, status: 'already_exists', id: existente.id, status_documento: existente.status };
           }
-          const somados = new Map<string, number>();
-          for (const i of it.itens ?? []) somados.set(i.produto_codigo_erp, (somados.get(i.produto_codigo_erp) ?? 0) + Number(i.quantidade));
+          // Como fn_preparar_itens_documento: linha com código fica separada; sem código, soma por produto.
+          const somados = new Map<string, DocumentoWms['itens'][number]>();
+          for (const i of it.itens ?? []) {
+            const linha = entidade === 'documentos-saida' && i.codigo_item_erp ? String(i.codigo_item_erp) : null;
+            const k = `${i.produto_codigo_erp}#${linha ?? ''}`;
+            const atual = somados.get(k);
+            if (atual && linha) {
+              errors++;
+              return { codigo_erp: it.codigo_erp, ...extra, status: 'error', code: 'ITEMS_INVALID', error: 'codigo repetido', details: [{ produto_codigo_erp: i.produto_codigo_erp, codigo: 'CODIGO_ITEM_DUPLICADO' }] };
+            }
+            somados.set(k, { codigo_erp_produto: i.produto_codigo_erp, codigo_erp: linha, quantidade: (atual?.quantidade ?? 0) + Number(i.quantidade) });
+          }
           const doc: DocumentoWms = {
             id: randomUUID(), codigo_erp: it.codigo_erp, id_alteracao: extra.id_alteracao ?? null, status: 0,
             numero_pedido: it.numero_pedido, numero_nota: it.numero_nota,
-            itens: [...somados].map(([codigo_erp_produto, quantidade]) => ({ codigo_erp_produto, quantidade })),
+            itens: [...somados.values()],
           };
           docs.set(it.codigo_erp, doc);
           mapa.set(chave, doc.id);
@@ -268,6 +286,10 @@ export class GatewayFalso {
     const doc = this.documento(entidade as 'documentos-saida', codigo);
     if (doc) {
       if (doc.status === 9) return this.responder(res, 200, { success: true, data: { codigo_erp: codigo, status: 'already_cancelled', success: true } });
+      if (this.cancelamentoDemorado) {
+        doc.status = 8;
+        return this.responder(res, 200, { success: true, data: { codigo_erp: codigo, status: 'cancellation_in_progress', success: true } });
+      }
       doc.status = 9;
     }
     const corpo = { success: true, data: { codigo_erp: codigo, status: 'cancelled', success: true }, metadata: { request_id: randomUUID() } };
