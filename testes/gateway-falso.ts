@@ -57,6 +57,7 @@ export interface DocumentoWms {
   numero_pedido?: number;
   numero_nota?: string;
   status: number;
+  selo?: { codigo: string };
   /** codigo_erp = código da linha no ERP, quando enviado. */
   itens: { codigo_erp_produto: string; quantidade: number; codigo_erp?: string | null }[];
 }
@@ -260,7 +261,7 @@ export class GatewayFalso {
         return this.responder(res, 200, { success: true, data: { itens: p.linhas }, metadata: p.metadata });
       }
       if (partesGet[0] === 'movements' && url.searchParams.has('limit')) {
-        const p = pagina([...(this.documentos.get(partesGet[1]!)?.values() ?? [])].filter((d) => d.status !== 99).map((d) => ({ id: d.id, codigo_erp: d.codigo_erp, status: d.status })));
+        const p = pagina([...(this.documentos.get(partesGet[1]!)?.values() ?? [])].filter((d) => d.status !== 99).map((d) => ({ id: d.id, codigo_erp: d.codigo_erp, status: d.status, selo: d.selo ?? null })));
         return this.responder(res, 200, { success: true, data: p.linhas, metadata: p.metadata });
       }
       return this.responder(res, 200, { success: true, data: [] });
@@ -339,7 +340,7 @@ export class GatewayFalso {
           const doc: DocumentoWms = {
             id: randomUUID(), codigo_erp: it.codigo_erp, id_alteracao: extra.id_alteracao ?? null, status: 0,
             numero_pedido: it.numero_pedido, numero_nota: it.numero_nota,
-            itens: [...somados.values()],
+            itens: [...somados.values()], ...(it.selo ? { selo: it.selo } : {}),
           };
           docs.set(it.codigo_erp, doc);
           mapa.set(chave, doc.id);

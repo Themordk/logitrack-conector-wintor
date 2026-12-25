@@ -4,6 +4,7 @@ import { montarConector as montar, type Conector as ConectorErp, type OpcoesMont
 import { VERSAO_VIEWS } from './oracle/views.js';
 import { executarDiagnostico, explicarErroOracle } from './diagnostico.js';
 import { criarPosDocumento } from './leitores/marcacao.js';
+import { pedirReconstrucao } from './leitores/reconstrucao.js';
 import { FonteOracle, type FonteDados } from './oracle/fonte.js';
 import { pendenciasDoDocumento, rotinasDe, tentarDeNovo } from './pendencias.js';
 
@@ -12,7 +13,7 @@ export type Conector = ConectorErp<FonteDados>;
 export type OpcoesMontagem = Partial<Opcoes<FonteDados>>;
 
 export function montarConector(cfg: ConfigConector, op: OpcoesMontagem = {}): Conector {
-  return montar<FonteDados>(cfg, {
+  const conector = montar<FonteDados>(cfg, {
     abrirOracle: (c, s, l) => FonteOracle.abrir(c, s, l),
     explicarErro: explicarErroOracle,
     criarPosProcessadores(ctx) {
@@ -40,4 +41,6 @@ export function montarConector(cfg: ConfigConector, op: OpcoesMontagem = {}): Co
     },
     ...op,
   });
+  if (conector.filaRecuperada) pedirReconstrucao(conector.fila);
+  return conector;
 }

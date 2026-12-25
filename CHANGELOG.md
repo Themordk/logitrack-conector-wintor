@@ -8,6 +8,10 @@
 - Três pedidos a distância, e só eles: diagnóstico, rodar uma leitura e tentar de novo um documento. Cada pedido roda uma vez.
 - Aviso de versão nova na tela Suporte.
 
+**Computador trocado ou fila perdida**
+- Com a fila nova, o conector pergunta ao WMS o que já foi enviado antes de ler pedidos e notas, e volta a acompanhar cancelamento e alteração. Nada é enviado de novo.
+- Documento que não existe neste Winthor não é tocado. Pedido ainda não marcado é conferido e marcado pelo caminho de sempre.
+
 **Selo dos itens**
 - Todo documento vai com um código calculado dos itens. O WMS refaz a conta com o que recebeu e com o que gravou e recusa o documento inteiro se não bater. O conector manda mais uma vez e, se repetir, para e avisa.
 

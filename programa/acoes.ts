@@ -56,7 +56,7 @@ export function compararConfiguracao(antes: Json, depois: Json, segredos: { senh
 
 const TITULOS: Record<string, string> = {
   'alterar-configuracao': 'Alterou a configuração', 'pausar-rotina': 'Pausou uma rotina', 'retomar-rotina': 'Retomou uma rotina', 'tentar-de-novo': 'Tentou de novo',
-  'resolver-pendencia': 'Marcou como resolvido', reprocessar: 'Colocou de volta na fila', 'reavaliar-marcacao': 'Refez a conferência', reenviar: 'Mandou reenviar', descartar: 'Descartou da fila',
+  'resolver-pendencia': 'Marcou como resolvido', reprocessar: 'Colocou de volta na fila', 'reavaliar-marcacao': 'Refez a conferência', reenviar: 'Mandou reenviar', descartar: 'Descartou da fila', 'reconstruir-fila': 'Recuperou do WMS os documentos já enviados',
 };
 
 export function listarAcoes(fila: Fila, limite: number, tituloRotina: (nome: string) => string): Acao[] {
