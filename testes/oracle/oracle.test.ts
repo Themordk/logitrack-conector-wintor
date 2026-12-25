@@ -139,7 +139,7 @@ test('assistente: conecta, acha o esquema, confere as views e aponta o campo e a
     assert.deepEqual(v('ROTAS').campos.map((x) => [x.nome, x.problema]), [['ATIVO', 'falta']]);
     assert.deepEqual(v('NFENT').campos.map((x) => [x.nome, x.problema]), [['DATA_ENTRADA', 'tipo']]);
     assert.equal(v('GRUPOS').situacao, 'falta');
-    assert.equal(c.views.filter((x) => x.situacao === 'ok').length, 9);
+    assert.equal(c.views.filter((x) => x.situacao === 'ok').length, 10);
   } finally {
     await dba.execute(`CREATE OR REPLACE VIEW ${ESQUEMA}.WMS_CLT_ROTAS AS ${rotas}`);
     await dba.execute(`CREATE OR REPLACE VIEW ${ESQUEMA}.WMS_CLT_NFENT AS ${notas}`);
