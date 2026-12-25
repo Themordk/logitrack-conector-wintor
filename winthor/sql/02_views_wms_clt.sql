@@ -11,7 +11,7 @@
    {{ESQUEMA}}.WMS_CLT_* e UPDATE em {{ESQUEMA}}.PCPEDC.
 
    O QUE ESTE SCRIPT FAZ
-   Cria 12 views novas, todas com prefixo WMS_CLT_, que o conector do
+   Cria 13 views novas, todas com prefixo WMS_CLT_, que o conector do
    LogiTrack vai ler. Não altera nenhuma tabela e não mexe nas views
    antigas (WMS_PEDIDOSCAB, WMS_PRODUTOS etc.), que continuam como estão.
 
@@ -385,8 +385,9 @@ SELECT 'WTH-NFE-' || TO_CHAR(m.numtransent)                  AS documento_codigo
 
 /* ---------------------------------------------------------------------
    9. WMS_CLT_PEDIDOS_TODOS e WMS_CLT_PEDIDOS  (pedidos de venda + requisições)
-   WMS_CLT_PEDIDOS_TODOS traz também o pedido já importado: o conector usa para
-   reenviar o pedido que foi alterado depois de ir ao WMS, sempre pelo NUMERO.
+   WMS_CLT_PEDIDOS_TODOS traz também o pedido já importado e o faturado. O conector
+   usa para reenviar o pedido alterado depois de ir ao WMS (sempre pelo NUMERO) e,
+   uma vez por dia, para a conciliação (sempre por DATA_PEDIDO, últimos dias).
    Pedidos: mantidos os filtros atuais, como combinado —
      POSICAO IN ('L','M'), TIPOVENDA = 'VV', CONDVENDA = 10, filial {{FILIAL}} —
      e LOCALIZACAOPEDIDO IS NULL (ainda não importado pelo WMS).
@@ -426,7 +427,8 @@ SELECT 'PED'                                                 AS origem,
        c.posicao                                             AS posicao,
        c.origemped                                           AS origemped,
        (SELECT COUNT(*) FROM {{esquema}}.pcpedi i WHERE i.numped = c.numped) AS qtd_itens,
-       c.localizacaopedido                                   AS localizacaopedido
+       c.localizacaopedido                                   AS localizacaopedido,
+       c.data                                                AS data_pedido
   FROM {{esquema}}.pcpedc c
   LEFT JOIN {{esquema}}.pcclientendent ent ON ent.codendentcli = c.codendentcli
   LEFT JOIN {{esquema}}.pcpraca  pr ON pr.codpraca   = COALESCE(ent.codpracaent, c.codpraca)
@@ -434,7 +436,7 @@ SELECT 'PED'                                                 AS origem,
                        AND NVL(c.numcar, 0) > 0
   LEFT JOIN {{esquema}}.pcveicul v  ON v.codveiculo  = cg.codveiculo
   LEFT JOIN {{esquema}}.pcusuari u  ON u.codusur     = c.codusur
- WHERE c.posicao IN ('L', 'M')
+ WHERE c.posicao IN ('L', 'M', 'F')
    AND TO_CHAR(c.codfilial) = '{{FILIAL}}'
    AND c.tipovenda = 'VV'
    AND c.condvenda = 10
@@ -459,7 +461,8 @@ SELECT 'REQ',
        CAST(NULL AS VARCHAR2(10)),
        (SELECT COUNT(*) FROM {{esquema}}.pcprereqmatconsumoi i
          WHERE i.numprerequisicao = r.numprerequisicao),
-       CAST(NULL AS VARCHAR2(20))
+       CAST(NULL AS VARCHAR2(20)),
+       r.data
   FROM {{esquema}}.pcprereqmatconsumoc r
   LEFT JOIN {{esquema}}.pcempr e ON e.matricula = r.codfuncreq
  WHERE r.situacao = 'L'
@@ -471,7 +474,8 @@ SELECT origem, numero, codigo_erp, numero_pedido, codigo_parceiro_origem, parcei
        tipo_saida_codigo_erp, data_emissao, valor_pedido, rota_codigo_erp, numcar, placa, veiculo,
        vendedor, prioridade_winthor, posicao, origemped, qtd_itens
   FROM {{esquema}}.wms_clt_pedidos_todos
- WHERE localizacaopedido IS NULL;
+ WHERE localizacaopedido IS NULL
+   AND posicao IN ('L', 'M');
 
 
 /* ---------------------------------------------------------------------
@@ -552,6 +556,26 @@ SELECT 'REQ',
  WHERE TO_CHAR(r.codfilial) = '{{FILIAL}}';
 
 
+/* ---------------------------------------------------------------------
+   12. WMS_CLT_ESTOQUE
+   Saldo por produto na filial, para a conciliação diária com o WMS.
+   QUANTIDADE = estoque gerencial (QTESTGER). A confirmar com o consultor:
+   é este o campo que o cliente considera como saldo físico do depósito?
+   O conector lê a view uma vez por dia, no horário da conciliação.
+   --------------------------------------------------------------------- */
+CREATE OR REPLACE VIEW {{esquema}}.wms_clt_estoque AS
+SELECT e.codprod                                AS codprod,
+       'WTH-PROD-' || TO_CHAR(e.codprod)        AS produto_codigo_erp,
+       TRIM(p.descricao)                        AS descricao,
+       NVL(e.qtestger, 0)                       AS quantidade,
+       NVL(e.qtreserv, 0)                       AS reservada,
+       NVL(e.qtbloqueada, 0)                    AS bloqueada
+  FROM {{esquema}}.pcest e
+  JOIN {{esquema}}.pcprodut p ON p.codprod = e.codprod
+ WHERE TO_CHAR(e.codfilial) = '{{FILIAL}}'
+   AND NVL(e.qtestger, 0) <> 0;
+
+
 /* =====================================================================
    COMANDO QUE O CONECTOR VAI EXECUTAR (NÃO rodar manualmente)
    Registrado aqui para revisão do DBA, porque é a ÚNICA escrita no
@@ -577,6 +601,7 @@ SELECT 'REQ',
 /* =====================================================================
    ROLLBACK — remove apenas as views criadas por este script
    =====================================================================
+DROP VIEW {{esquema}}.wms_clt_estoque;
 DROP VIEW {{esquema}}.wms_clt_pedidos_situacao;
 DROP VIEW {{esquema}}.wms_clt_pedidos_item;
 DROP VIEW {{esquema}}.wms_clt_pedidos;

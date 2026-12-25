@@ -32,6 +32,8 @@ export class WinthorFalso implements FonteDados {
   pedidos = new Map<string, PedidoW>();
   nfs = new Map<number, NfW>();
   ocupado = false;
+  /** codprod -> saldo. */
+  estoque = new Map<number, number>();
   marcacoes: { numped: number; resultado: string }[] = [];
   consultas: string[] = [];
 
@@ -77,7 +79,9 @@ export class WinthorFalso implements FonteDados {
         .map((p) => this.cab(p)) as T[];
     }
     if (view === 'WMS_CLT_PEDIDOS_TODOS') {
-      return todos.filter((p) => p.origem === b.origem && this.numeros(b).includes(p.numero) && !p.dtcancel && ['L', 'M'].includes(p.posicao))
+      const posicoes = /POSICAO IN \('L', 'M'\)/.test(sql) ? ['L', 'M'] : ['L', 'M', 'F'];
+      const noPeriodo = (p: PedidoW) => ('desde' in b ? p.data.getTime() >= new Date(`${String(b.desde)}T00:00:00`).getTime() : this.numeros(b).includes(p.numero));
+      return todos.filter((p) => p.origem === b.origem && noPeriodo(p) && !p.dtcancel && posicoes.includes(p.posicao))
         .map((p) => ({ ...this.cab(p), LOCALIZACAOPEDIDO: p.localizacao })) as unknown as T[];
     }
     if (view === 'WMS_CLT_PEDIDOS_ITEM') {
@@ -92,6 +96,7 @@ export class WinthorFalso implements FonteDados {
         QTD_ITENS: p.itens.length, ASSINATURA_ITENS: p.itens.map((i) => `${i.codprod}|${i.qt}`).sort().join(','),
       })) as unknown as T[];
     }
+    if (view === 'WMS_CLT_ESTOQUE') return [...this.estoque].map(([c, q]) => ({ PRODUTO_CODIGO_ERP: `WTH-PROD-${c}`, DESCRICAO: `PRODUTO ${c}`, QUANTIDADE: q })) as unknown as T[];
     const cabNf = (n: NfW): Linha => ({
       CODIGO_ERP: `WTH-NFE-${n.numtransent}`, NUMTRANSENT: n.numtransent, NUMERO_NOTA: n.numnota, SERIE: n.serie ?? '1',
       CHAVE_NFE: '1'.repeat(44), DATA_EMISSAO: new Date('2027-02-09T00:00:00Z'), DATA_ENTRADA: new Date('2027-02-10T00:00:00Z'),
@@ -99,9 +104,10 @@ export class WinthorFalso implements FonteDados {
       VALOR_TOTAL_PRODUTOS: n.itens.reduce((s, i) => s + i.qt, 0), VALOR_TOTAL_NOTA: 10, QTD_ITENS: n.itens.length, QTD_CODOPER: n.qtdCodoper ?? 1, CANCELADA: n.cancelada ? 1 : 0,
     });
     if (view === 'WMS_CLT_NFENT') {
-      if ('corte' in b) return [...this.nfs.values()].map(cabNf) as T[];
+      const validas = [...this.nfs.values()].filter((n) => !/CANCELADA = 0/.test(sql) || !n.cancelada);
+      if ('corte' in b) return validas.map(cabNf) as T[];
       const ns = this.numeros(b);
-      return [...this.nfs.values()].filter((n) => ns.includes(n.numtransent)).map(cabNf) as T[];
+      return validas.filter((n) => ns.includes(n.numtransent)).map(cabNf) as T[];
     }
     if (view === 'WMS_CLT_NFENT_ITEM') {
       const ns = this.numeros(b);

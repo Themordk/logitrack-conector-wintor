@@ -44,6 +44,12 @@
   "cadastros": {
     "intervaloMin": 15
   },
+  "conciliacao": {
+    "ativa": true,
+    "horario": "03:00",
+    "dias": 3,
+    "estoque": false
+  },
   "copias": {
     "manter": 7
   }

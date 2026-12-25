@@ -1,8 +1,9 @@
+import { quando, quantidade } from './formato';
 import { describe, expect, it } from 'vitest';
 import { ambiente, duracao, horaOuData, intervalo, nomeRegistro, situacaoRotina } from './formato';
 import type { Rotina } from './tipos';
 
-const rotina: Rotina = { nome: 'pedidos', titulo: 'Pedidos', intervaloMs: 60_000, pausada: false, rodando: false, ultimaEm: 1, ultimaDuracaoMs: 10, ultimaOkEm: 1, erro: null };
+const rotina: Rotina = { nome: 'pedidos', titulo: 'Pedidos', intervaloMs: 60_000, horario: null, pausada: false, rodando: false, ultimaEm: 1, ultimaDuracaoMs: 10, ultimaOkEm: 1, erro: null };
 
 describe('formato', () => {
   it('tempos', () => {
@@ -31,4 +32,13 @@ describe('formato', () => {
     expect(nomeRegistro('WTH-NFE-9001')).toBe('Nota da transação 9001');
     expect(nomeRegistro('OUTRO')).toBe('OUTRO');
   });
+});
+
+it('rotina diária e quantidades', () => {
+  expect(quando({ horario: '03:00', intervaloMs: 86_400_000 })).toBe('todo dia às 03:00');
+  expect(quando({ horario: null, intervaloMs: 900_000 })).toBe('a cada 15 min');
+  expect(duracao(212_000)).toBe('4 min');
+  expect(quantidade(38.42 - 35.9)).toBe('2,52');
+  expect(quantidade(-0.0000001)).toBe('0');
+  expect(situacaoRotina({ ...rotina, horario: '03:00', ultimaOkEm: null }, true).rotulo).toBe('Programada');
 });

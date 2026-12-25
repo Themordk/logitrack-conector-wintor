@@ -22,7 +22,7 @@ Abra o aplicativo. No primeiro uso, ele mostra o assistente de configuração. S
 O responsável pelo banco aplica, nesta ordem:
 
 1. `01_precheck_colunas.sql`: só leitura. O passo 1 precisa voltar **zero linhas**.
-2. `02_views_wms_clt.sql`: cria as 12 views `WMS_CLT_*`. Não altera tabelas.
+2. `02_views_wms_clt.sql`: cria as 13 views `WMS_CLT_*`. Não altera tabelas.
 3. `04_usuario_conector.sql`: cria o usuário do conector. **Troque a senha** marcada no script.
 
 Os scripts `03` e `05` são conferências, só de leitura, para validar os dados com o cliente.
@@ -36,6 +36,15 @@ Os scripts `03` e `05` são conferências, só de leitura, para validar os dados
 5. **Conferir e salvar:** o Windows pede permissão de administrador, e o conector começa a rodar.
 
 Para mudar depois, use o botão **Configurações** no painel.
+
+## Conciliação diária
+
+Todos os dias, no horário escolhido em Configurações (padrão 03:00), o conector compara os documentos dos últimos dias nos dois sistemas e mostra na tela **Conciliação** o que falta no WMS, o que só vale no WMS e o que tem itens diferentes. O botão **Comparar agora** faz o mesmo na hora, e **Salvar planilha** gera um arquivo que o Excel abre. A comparação só lê: quem acerta é uma pessoa.
+
+- Documento na fila, em Pendências ou liberado há pouco aparece como “ainda a caminho”, e não como diferença.
+- Pedido faturado com menos do que foi ao WMS é tratado como corte, e não como diferença.
+- Se o computador estava desligado no horário, a comparação roda quando ele voltar, no mesmo dia.
+- **Estoque:** vem desligado. Ligue depois da contagem inicial no WMS. Antes, confirme com o consultor do Winthor se o saldo do depósito é o estoque gerencial (`QTESTGER`), usado na view `WMS_CLT_ESTOQUE`.
 
 ## Views incompletas
 

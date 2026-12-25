@@ -2,7 +2,7 @@
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import type { DadosConfiguracao, RespostaConfiguracao, RespostaTeste, ResultadoOracle, ResultadoViews, ResultadoWms } from './configuracao';
-import type { GrupoSituacao, RespostaAcao, RespostaDetalhe, RespostaDocumentos, RespostaPendencias, StatusGeral } from './tipos';
+import type { GrupoSituacao, RespostaAcao, RespostaConciliacao, RespostaDetalhe, RespostaDocumentos, RespostaPendencias, StatusGeral } from './tipos';
 
 export interface FiltroDocumentos { busca: string; tipo: string; grupo: GrupoSituacao | ''; limite: number }
 
@@ -22,6 +22,8 @@ export const conector = {
   documento: (entidade: string, chave: string) => chamar<RespostaDetalhe>('detalhar_documento', { entidade, chave }),
   tentarDeNovo: (alvo: { entidade: string; chave: string } | { codigo: string; tipo: string }) => chamar<RespostaAcao>('tentar_de_novo', { alvo }),
   resolverPendencia: (alvo: { entidade: string; chave: string; codigo: string; motivo: string }) => chamar<RespostaAcao>('resolver_pendencia', { alvo }),
+  conciliacao: () => chamar<RespostaConciliacao>('obter_conciliacao'),
+  salvarPlanilhaConciliacao: () => chamar<RespostaAcao & { arquivo?: string }>('salvar_planilha_conciliacao'),
   rodarRotina: (rotina: string) => chamar<RespostaAcao>('rodar_rotina', { rotina }),
   iniciarServico: () => chamar<RespostaAcao>('iniciar_servico'),
   abrirLogs: () => chamar<void>('abrir_pasta_logs'),

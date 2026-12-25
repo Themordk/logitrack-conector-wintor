@@ -1,9 +1,9 @@
 import { cn } from '@/lib/utils';
 
-export type Aba = 'painel' | 'documentos' | 'pendencias';
-const ABAS: [Aba, string][] = [['painel', 'Painel'], ['documentos', 'Documentos'], ['pendencias', 'Pendências']];
+export type Aba = 'painel' | 'documentos' | 'pendencias' | 'conciliacao';
+const ABAS: [Aba, string][] = [['painel', 'Painel'], ['documentos', 'Documentos'], ['pendencias', 'Pendências'], ['conciliacao', 'Conciliação']];
 
-export function Navegacao({ aba, aoTrocar, pendencias }: { aba: Aba; aoTrocar: (a: Aba) => void; pendencias: number }) {
+export function Navegacao({ aba, aoTrocar, totais }: { aba: Aba; aoTrocar: (a: Aba) => void; totais: Partial<Record<Aba, number>> }) {
   return (
     <nav aria-label="Telas" className="flex gap-6 border-b border-border px-6">
       {ABAS.map(([a, titulo]) => (
@@ -13,7 +13,7 @@ export function Navegacao({ aba, aoTrocar, pendencias }: { aba: Aba; aoTrocar: (
             a === aba ? 'border-primary font-medium text-foreground' : 'border-transparent text-muted-foreground hover:text-foreground')}
         >
           {titulo}
-          {a === 'pendencias' && pendencias > 0 && <span className="ml-2 text-body-sm font-medium tabular-nums text-warning">{pendencias.toLocaleString('pt-BR')}</span>}
+          {!!totais[a] && <span className="ml-2 text-body-sm font-medium tabular-nums text-warning">{totais[a].toLocaleString('pt-BR')}</span>}
         </button>
       ))}
     </nav>

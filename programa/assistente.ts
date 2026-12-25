@@ -297,6 +297,7 @@ export function juntarConfiguracao(atual: Json, v: unknown): Json {
   const possiveis = enderecosOracle(o);
   const connectString = possiveis.includes(txt(e.oracle?.connectString)) ? txt(e.oracle.connectString) : possiveis[0]!;
   const m = (e.movimentos ?? {}) as Json;
+  const k = (e.conciliacao ?? {}) as Json;
   const nova: Json = {
     ...atual,
     ambiente: w.ambiente,
@@ -309,6 +310,7 @@ export function juntarConfiguracao(atual: Json, v: unknown): Json {
       intervaloPedidosSeg: Number(m.intervaloPedidosSeg ?? 60), intervaloSituacaoSeg: Number(m.intervaloSituacaoSeg ?? 120), intervaloNfSeg: Number(m.intervaloNfSeg ?? 120),
     },
     cadastros: { ...atual.cadastros, intervaloMin: Number(e.cadastros?.intervaloMin ?? 15) },
+    conciliacao: { ...atual.conciliacao, ativa: k.ativa !== false, horario: txt(k.horario) || '03:00', dias: Number(k.dias ?? 3), estoque: k.estoque === true },
   };
   if (!nova.oracle.schema) throw new ErroPreenchimento('Escolha o esquema do Winthor.');
   if (!nova.oracle.filial) throw new ErroPreenchimento('Escolha a filial.');

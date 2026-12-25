@@ -13,12 +13,18 @@
 - Pendências: agrupadas pelo motivo, com quem resolve e o que fazer. Tentar de novo não pede mais administrador e fica registrado com o usuário do Windows.
 - As telas mostram número e código do cliente, nunca nome ou CPF/CNPJ.
 
+**Conciliação diária**
+- Uma vez por dia (03:00, editável), compara pedidos, requisições e notas dos últimos 3 dias no Winthor e no WMS, nos dois sentidos: o que falta no WMS, o que está cancelado em um só, e itens ou quantidades diferentes.
+- Comparação de estoque por produto, desligada até a contagem inicial no WMS.
+- Tela Conciliação com o resultado, quem resolve, desde quando a diferença existe e a planilha para o Excel. Só leitura nos dois sistemas.
+- Toda diferença é lida duas vezes antes de aparecer. O que está na fila ou em Pendências não conta como diferença.
+
 **Linhas do pedido**
 - Cada linha do pedido vai separada, com o seu número. Antes, o mesmo produto em duas linhas era somado.
 - A leitura de volta confere linha por linha.
 
 **Banco do Winthor**
-- Script 02 na versão 1.3: view nova `WMS_CLT_PEDIDOS_TODOS`. É preciso aplicar os scripts 02 e 04 de novo; o assistente mostra o que falta.
+- Script 02 na versão 1.3: views novas `WMS_CLT_PEDIDOS_TODOS` e `WMS_CLT_ESTOQUE`. É preciso aplicar os scripts 02 e 04 de novo; o assistente mostra o que falta.
 
 ## 0.6.0 · em teste
 

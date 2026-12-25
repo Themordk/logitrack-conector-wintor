@@ -76,9 +76,9 @@ export const VIEWS: DefinicaoView[] = [
     tipos: { NUMTRANSENT: 'numero', QUANTIDADE: 'numero' } },
   { nome: 'WMS_CLT_PEDIDOS', titulo: 'Pedidos de venda e requisições a enviar', teste: 'ROWNUM <= 1',
     campos: CABECALHO_PEDIDO, extras: EXTRAS_PEDIDO, tipos: { NUMERO: 'numero', DATA_EMISSAO: 'data', QTD_ITENS: 'numero' } },
-  { nome: 'WMS_CLT_PEDIDOS_TODOS', titulo: 'Pedidos já importados, para reenviar o que foi alterado', teste: "ORIGEM = 'PED' AND NUMERO = -1",
-    campos: { ...CABECALHO_PEDIDO, LOCALIZACAOPEDIDO: 'Marca de pedido já importado pelo WMS' }, extras: EXTRAS_PEDIDO,
-    tipos: { NUMERO: 'numero', DATA_EMISSAO: 'data', QTD_ITENS: 'numero' } },
+  { nome: 'WMS_CLT_PEDIDOS_TODOS', titulo: 'Pedidos já importados ou faturados, para reenvio e conciliação', teste: "ORIGEM = 'PED' AND NUMERO = -1",
+    campos: { ...CABECALHO_PEDIDO, LOCALIZACAOPEDIDO: 'Marca de pedido já importado pelo WMS', DATA_PEDIDO: 'Data em que o pedido foi digitado' }, extras: EXTRAS_PEDIDO,
+    tipos: { NUMERO: 'numero', DATA_EMISSAO: 'data', DATA_PEDIDO: 'data', QTD_ITENS: 'numero' } },
   { nome: 'WMS_CLT_PEDIDOS_ITEM', titulo: 'Itens dos pedidos', teste: "ORIGEM = 'PED' AND NUMERO = -1",
     campos: {
       ORIGEM: 'Se é pedido ou requisição', NUMERO: 'Número no Winthor', SEQ: 'Número da linha do item, usado para separar linhas do mesmo produto', CODPROD: 'Código do produto no Winthor', PRODUTO_CODIGO_ERP: 'Produto no WMS', QUANTIDADE: 'Quantidade do item', VALOR_TOTAL: 'Valor total do item',
@@ -92,4 +92,7 @@ export const VIEWS: DefinicaoView[] = [
     },
     extras: { SOMA_QUANTIDADE: 'Soma das quantidades' },
     tipos: { NUMERO: 'numero' } },
+  { nome: 'WMS_CLT_ESTOQUE', titulo: 'Saldo de estoque, para a conciliação', teste: 'ROWNUM <= 1',
+    campos: { CODPROD: 'Código do produto no Winthor', PRODUTO_CODIGO_ERP: 'Produto no WMS', DESCRICAO: 'Nome do produto', QUANTIDADE: 'Saldo físico na filial' },
+    extras: { RESERVADA: 'Quantidade reservada', BLOQUEADA: 'Quantidade bloqueada' }, tipos: { QUANTIDADE: 'numero' } },
 ];

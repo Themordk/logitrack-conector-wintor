@@ -5,7 +5,7 @@ import { Rodape } from '@/components/Cabecalho';
 import { SectionCard, StatusPill, type Tone } from '@/components/ds';
 import { Button } from '@/components/ui/button';
 import { conector } from '@/lib/conector';
-import { duracao, horaOuData, intervalo, nomeRegistro, numero, QUEM_RESOLVE, situacaoRotina } from '@/lib/formato';
+import { duracao, horaOuData, quando, nomeRegistro, numero, QUEM_RESOLVE, situacaoRotina } from '@/lib/formato';
 import type { GrupoPendencias, ItemPendente, StatusConector, StatusGeral } from '@/lib/tipos';
 
 /** Responde em poucos segundos: está funcionando? o que já foi? o que precisa de mim? */
@@ -76,14 +76,14 @@ export function Painel({ status, avisar, aoAtualizar, aoVerPendencias, aoAbrir }
           )}
         </SectionCard>
 
-        <SectionCard title="Leituras do Winthor" flush>
+        <SectionCard title="Rotinas" flush>
           <table className="w-full text-body-sm">
             <thead>
               <tr className="border-b border-border text-left text-caption text-muted-foreground">
-                <th className="px-4 py-2 font-medium">Leitura</th>
+                <th className="px-4 py-2 font-medium">Rotina</th>
                 <th className="px-4 py-2 font-medium">Situação</th>
                 <th className="px-4 py-2 font-medium">Última</th>
-                <th className="px-4 py-2 font-medium">A cada</th>
+                <th className="px-4 py-2 font-medium">Quando</th>
                 <th className="px-4 py-2"><span className="sr-only">Ação</span></th>
               </tr>
             </thead>
@@ -98,11 +98,11 @@ export function Painel({ status, avisar, aoAtualizar, aoVerPendencias, aoAbrir }
                     </td>
                     <td className="px-4 py-2"><StatusPill tone={s.tom}>{s.rotulo}</StatusPill></td>
                     <td className="px-4 py-2 tabular-nums text-muted-foreground">{horaOuData(r.ultimaEm)}{r.ultimaDuracaoMs !== null && ` · ${duracao(r.ultimaDuracaoMs)}`}</td>
-                    <td className="px-4 py-2 tabular-nums text-muted-foreground">{intervalo(r.intervaloMs)}</td>
+                    <td className="px-4 py-2 tabular-nums text-muted-foreground">{quando(r)}</td>
                     <td className="px-4 py-2 text-right">
-                      <Button size="sm" variant="outline" onClick={() => lerAgora(r.nome)} disabled={lendo !== null || r.rodando || !c.oracle?.conectado} aria-label={`Ler agora: ${r.titulo}`}>
+                      <Button size="sm" variant="outline" onClick={() => lerAgora(r.nome)} disabled={lendo !== null || r.rodando || !c.oracle?.conectado} aria-label={`${r.horario ? 'Rodar' : 'Ler'} agora: ${r.titulo}`}>
                         {lendo === r.nome && <Loader2 className="animate-spin" aria-hidden="true" />}
-                        Ler agora
+                        {r.horario ? 'Rodar agora' : 'Ler agora'}
                       </Button>
                     </td>
                   </tr>

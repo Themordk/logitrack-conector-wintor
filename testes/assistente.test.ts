@@ -42,9 +42,9 @@ function banco(op: { sem?: string[]; tipos?: Record<string, string>; quebrada?: 
 test('views completas: tudo pronto, e a filial é lida de dentro da view', async () => {
   const c = await conferirViews(banco(), 'ERP');
   assert.equal(c.pronta, true);
-  assert.equal(c.views.length, 12);
+  assert.equal(c.views.length, 13);
   assert.equal(c.filialDasViews, '3');
-  assert.match(relatorioViews(c, { esquema: 'ERP', filial: '3', usuario: 'U', servidor: 's' }), /as 12 views estão completas/);
+  assert.match(relatorioViews(c, { esquema: 'ERP', filial: '3', usuario: 'U', servidor: 's' }), /as 13 views estão completas/);
 });
 
 test('views com problema: diz qual view falta, qual campo falta, o que ele traz e o tipo errado', async () => {
@@ -63,7 +63,7 @@ test('views com problema: diz qual view falta, qual campo falta, o que ele traz 
   assert.match(v('PEDIDOS').campos[2]!.para, /itens/);
 
   const r = relatorioViews(c, { esquema: 'ERP', filial: '4', usuario: 'LOGITRACK_CONECTOR', servidor: 'srv-erp' });
-  for (const esperado of [/3 de 12 views precisam de ajuste/, /WMS_CLT_NFENT_ITEM/, /Falta o campo QTD_ITENS/, /DATA_EMISSAO é VARCHAR2 e deveria ser data/, /filial 3, e a filial escolhida é a 4/, /02_views_wms_clt\.sql/, /NCM/]) assert.match(r, esperado);
+  for (const esperado of [/3 de 13 views precisam de ajuste/, /WMS_CLT_NFENT_ITEM/, /Falta o campo QTD_ITENS/, /DATA_EMISSAO é VARCHAR2 e deveria ser data/, /filial 3, e a filial escolhida é a 4/, /02_views_wms_clt\.sql/, /NCM/]) assert.match(r, esperado);
 });
 
 test('todo campo exigido existe no script que cria as views', async () => {
@@ -175,7 +175,7 @@ test('o teste roda num processo separado, com a senha pela entrada padrão', asy
 const dadosTela = (url: string, extra: Record<string, unknown> = {}) => ({
   oracle: { ...oracle(), connectString: 'srv-erp:1521/WINT', schema: 'erp', filial: '3' },
   wms: { ambiente: 'homologacao', urlBase: url, chave: '', proxy: '' },
-  modo: 'simulacao', fuso: 'America/Fortaleza', movimentos: { ativo: false, dataCorte: '', intervaloPedidosSeg: 60, intervaloSituacaoSeg: 120, intervaloNfSeg: 120 }, cadastros: { intervaloMin: 15 },
+  modo: 'simulacao', fuso: 'America/Fortaleza', movimentos: { ativo: false, dataCorte: '', intervaloPedidosSeg: 60, intervaloSituacaoSeg: 120, intervaloNfSeg: 120 }, cadastros: { intervaloMin: 15 }, conciliacao: { ativa: true, horario: '02:30', dias: 5, estoque: false },
   ...extra,
 });
 
@@ -185,6 +185,7 @@ test('juntar configuração: preserva o que a tela não mostra e separa a fila q
   assert.equal(igual.api.timeoutMs, 9000);
   assert.equal(igual.api.proxy, 'http://u:s@proxy:3128', 'proxy com senha continua como estava');
   assert.equal(igual.movimentos.janelaNfDias, 9);
+  assert.deepEqual(igual.conciliacao, { ativa: true, horario: '02:30', dias: 5, estoque: false });
   assert.equal(igual.fila.arquivo, 'dados/fila.db');
   assert.equal(igual.oracle.schema, 'ERP');
   const outro = juntarConfiguracao(atual, dadosTela('https://b.test/gw'));

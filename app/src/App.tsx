@@ -6,6 +6,7 @@ import { Button } from '@/components/ui/button';
 import { conector } from '@/lib/conector';
 import type { StatusGeral } from '@/lib/tipos';
 import { Assistente } from '@/telas/Assistente';
+import { Conciliacao } from '@/telas/Conciliacao';
 import { Detalhe, Documentos, FILTRO_INICIAL } from '@/telas/Documentos';
 import { Painel } from '@/telas/Painel';
 import { Pendencias } from '@/telas/Pendencias';
@@ -55,7 +56,7 @@ export default function App() {
   );
 }
 
-/** O conector rodando: Painel, Documentos (lista e detalhe) e Pendências. */
+/** O conector rodando: Painel, Documentos (lista e detalhe), Pendências e Conciliação. */
 function Telas({ status, avisar, aoAtualizar, aoConfigurar }: { status: StatusGeral; avisar: (a: AvisoDados) => void; aoAtualizar: () => void; aoConfigurar: () => void }) {
   const [aba, setAba] = useState<Aba>('painel');
   const [filtro, setFiltro] = useState(FILTRO_INICIAL);
@@ -65,16 +66,17 @@ function Telas({ status, avisar, aoAtualizar, aoConfigurar }: { status: StatusGe
   const total = (fila?.pendencias ?? 0) + (fila?.emQuarentena ?? 0);
   const abrir = (d: { entidade: string; chave: string }) => setAberto({ entidade: d.entidade, chave: d.chave, de: aba });
   useEffect(() => { corpo.current?.scrollTo(0, 0); }, [aba, aberto]);
-  const voltarPara = { painel: 'Painel', documentos: 'Documentos', pendencias: 'Pendências' };
+  const voltarPara = { painel: 'Painel', documentos: 'Documentos', pendencias: 'Pendências', conciliacao: 'Conciliação' };
   return (
     <div className="flex h-full flex-col">
       <Cabecalho status={status} acoes={<Button size="sm" variant="outline" onClick={aoConfigurar}>Configurações</Button>} />
-      <Navegacao aba={aberto ? 'documentos' : aba} pendencias={total} aoTrocar={(a) => { setAberto(null); setAba(a); }} />
+      <Navegacao aba={aberto ? 'documentos' : aba} totais={{ pendencias: total, conciliacao: status.conector?.diferencas }} aoTrocar={(a) => { setAberto(null); setAba(a); }} />
       {aba === 'painel' && !aberto ? <Painel status={status} avisar={avisar} aoAtualizar={aoAtualizar} aoVerPendencias={() => setAba('pendencias')} aoAbrir={abrir} /> : (
         <>
           <main ref={corpo} className="flex-1 overflow-auto px-6 py-6">
             {aberto ? <Detalhe alvo={aberto} voltarPara={voltarPara[aberto.de]} avisar={avisar} aoVoltar={() => setAberto(null)} aoAtualizar={aoAtualizar} />
               : aba === 'documentos' ? <Documentos filtro={filtro} aoFiltrar={setFiltro} aoAbrir={abrir} movimentosAtivos={status.conector?.movimentosAtivos ?? false} />
+              : aba === 'conciliacao' ? <Conciliacao rotina={status.conector?.rotinas?.find((x) => x.nome === 'conciliacao')} oracleConectado={status.conector?.oracle?.conectado ?? false} avisar={avisar} aoAbrir={abrir} aoAtualizar={aoAtualizar} aoConfigurar={aoConfigurar} />
               : <Pendencias total={total} avisar={avisar} aoAbrir={abrir} aoAtualizar={aoAtualizar} />}
           </main>
           <Rodape status={status} />

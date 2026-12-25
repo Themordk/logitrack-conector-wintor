@@ -13,6 +13,8 @@ export interface Rotina {
   nome: string;
   titulo: string;
   intervaloMs: number;
+  /** HH:MM: roda uma vez por dia, e não a cada intervalo. */
+  horario: string | null;
   pausada: boolean;
   rodando: boolean;
   ultimaEm: number | null;
@@ -37,6 +39,8 @@ export interface StatusConector {
   fila?: { aguardando: number; emQuarentena: number; pendencias: number; conferenciasPendentes: number; notasEmObservacao: number; maisAntigaMs: number | null };
   hoje?: { enviados: number; conferidos: number; documentos: number; documentosConferidos: number; ultimoEnvioEm: number | null };
   rotinas?: Rotina[];
+  /** Diferenças da última conciliação. */
+  diferencas?: number;
   ultimaCopiaEm?: number | null;
   fuso?: { fuso: string; sistema: string; igual: boolean };
 }
@@ -107,6 +111,27 @@ export interface RespostaDocumentos extends RespostaAcao {
   documentos?: Documento[];
   total?: number;
   cortado?: boolean;
+}
+
+export interface ResumoConciliacao { em: number; desde: number | null; conferidos: number; aCaminho: number; diferencas: number }
+
+export interface GrupoConciliacao {
+  codigo: string;
+  titulo: string;
+  quem: string;
+  fazer: string;
+  total: number;
+  itens: { entidade: string; chave: string; numero: string | null; detalhe: string; noErp: number | null; noWms: number | null; desde: number; conhecido: boolean }[];
+}
+
+export interface RespostaConciliacao extends RespostaAcao {
+  simulacao?: boolean;
+  ligada?: boolean;
+  tipos?: ('documentos' | 'estoque')[];
+  horario?: string;
+  documentos?: ResumoConciliacao | null;
+  estoque?: ResumoConciliacao | null;
+  grupos?: GrupoConciliacao[];
 }
 
 export interface RespostaDetalhe extends RespostaAcao {

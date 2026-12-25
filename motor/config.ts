@@ -48,6 +48,8 @@ export interface ConfigConector {
   /** Interface usada pelo aplicativo, só neste computador. */
   apiLocal: { porta: number };
   cadastros: { intervaloMin: number };
+  /** Comparação diária entre o ERP e o WMS. `horario` é HH:MM no fuso da filial. */
+  conciliacao: { ativa: boolean; horario: string; dias: number; estoque: boolean };
   log: {
     pasta: string;
     nivel: 'debug' | 'info' | 'warn' | 'error';
@@ -118,6 +120,7 @@ export function validarConfig(bruto: Json, pastaBase: string, caminhoArquivo = '
   const cop = obj(bruto.copias);
   const loc = obj(bruto.apiLocal);
   const cad = obj(bruto.cadastros);
+  const con = obj(bruto.conciliacao);
 
   const texto = (v: unknown, nome: string, padrao?: string): string => {
     if (typeof v === 'string' && v.trim() !== '') return v.trim();
@@ -159,6 +162,9 @@ export function validarConfig(bruto: Json, pastaBase: string, caminhoArquivo = '
   const nivel = texto(log.nivel, 'log.nivel', 'info');
   if (!['debug', 'info', 'warn', 'error'].includes(nivel)) problemas.push('"log.nivel" deve ser debug, info, warn ou error.');
 
+  const horario = texto(con.horario, 'conciliacao.horario', '03:00');
+  if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(horario)) problemas.push('O horário da conciliação deve ser HH:MM, por exemplo 03:00.');
+
   const cfg: ConfigConector = {
     pastaBase,
     caminhoArquivo,
@@ -190,6 +196,7 @@ export function validarConfig(bruto: Json, pastaBase: string, caminhoArquivo = '
     },
     copias: { pasta: caminhoRel(cop.pasta, 'copias.pasta', 'copias'), manter: numero(cop.manter, 'copias.manter', 7, 1, 60) },
     apiLocal: { porta: numero(loc.porta, 'apiLocal.porta', PORTA_API_LOCAL, 1024, 65535) },
+    conciliacao: { ativa: con.ativa !== false, horario, dias: numero(con.dias, 'conciliacao.dias', 3, 1, 30), estoque: con.estoque === true },
     cadastros: { intervaloMin: numero(cad.intervaloMin, 'cadastros.intervaloMin', 15, 5, 1440) },
     log: {
       pasta: caminhoRel(log.pasta, 'log.pasta', 'logs'),

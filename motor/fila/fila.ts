@@ -269,6 +269,31 @@ CREATE TABLE IF NOT EXISTS documento (
 );
 CREATE INDEX IF NOT EXISTS ix_documento_numero ON documento (numero);
 
+-- v5: comparação diária entre o ERP e o WMS.
+CREATE TABLE IF NOT EXISTS conciliacao (
+  id         INTEGER PRIMARY KEY AUTOINCREMENT,
+  tipo       TEXT    NOT NULL,
+  inicio     INTEGER NOT NULL,
+  fim        INTEGER NOT NULL,
+  desde      INTEGER,
+  conferidos INTEGER NOT NULL,
+  a_caminho  INTEGER NOT NULL DEFAULT 0,
+  diferencas INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS ix_conciliacao_tipo ON conciliacao (tipo, id);
+CREATE TABLE IF NOT EXISTS conciliacao_item (
+  conciliacao_id INTEGER NOT NULL REFERENCES conciliacao (id) ON DELETE CASCADE,
+  codigo     TEXT NOT NULL,
+  entidade   TEXT NOT NULL,
+  chave      TEXT NOT NULL,
+  numero     TEXT,
+  detalhe    TEXT NOT NULL,
+  no_erp     REAL,
+  no_wms     REAL,
+  visto_desde INTEGER NOT NULL,
+  PRIMARY KEY (conciliacao_id, codigo, entidade, chave)
+);
+
 -- Auditoria de toda ação manual (reprocessar, descartar).
 CREATE TABLE IF NOT EXISTS operacao_manual (
   id        INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -296,6 +321,16 @@ const ANTERIOR_ABERTA = `EXISTS (
    WHERE o.entidade = m.entidade AND o.chave = m.chave AND o.id < m.id
      AND o.estado NOT IN ('ENVIADO','DESCARTADO')
      AND NOT (m.operacao = 'cancelar' AND o.estado = 'QUARENTENA'))`;
+
+export interface DiferencaConciliacao {
+  codigo: string;
+  entidade: Entidade;
+  chave: string;
+  numero?: string | null;
+  detalhe: string;
+  noErp?: number | null;
+  noWms?: number | null;
+}
 
 /** Origem do cancelamento que troca a versão do documento: o conector cancela e envia a nova. */
 export const ORIGEM_SUBSTITUICAO = 'substituicao';
@@ -1191,6 +1226,51 @@ export class Fila {
          ON CONFLICT (entidade, chave) DO UPDATE SET numero = excluded.numero, parceiro = excluded.parceiro, itens = excluded.itens
            WHERE documento.numero IS NOT excluded.numero OR documento.parceiro IS NOT excluded.parceiro OR documento.itens IS NOT excluded.itens`,
       ).run(d.entidade, d.chave, d.numero ?? null, d.parceiro ?? null, d.itens ?? null);
+  }
+
+  // ---------------------------------------------------------------- conciliação
+
+  /** Na fila, em Pendências, em observação ou esperando reenvio: outra parte já está cuidando. */
+  emAndamento(entidade: Entidade, chave: string): boolean {
+    return (this.sql(
+      `SELECT EXISTS (SELECT 1 FROM mensagem WHERE entidade = ?1 AND chave = ?2 AND estado NOT IN ('ENVIADO', 'DESCARTADO'))
+           OR EXISTS (SELECT 1 FROM pendencia WHERE entidade = ?1 AND chave = ?2 AND resolvido_em IS NULL)
+           OR EXISTS (SELECT 1 FROM observacao WHERE entidade = ?1 AND chave = ?2)
+           OR EXISTS (SELECT 1 FROM registro r JOIN acompanhamento a ON a.entidade = r.entidade AND a.chave = r.chave
+                       WHERE r.entidade = ?1 AND r.chave = ?2 AND r.cancelado_em IS NOT NULL AND a.encerrado_em IS NULL) AS sim`,
+    ).get(entidade, chave) as { sim: number }).sim === 1;
+  }
+
+  /** Documentos que o WMS aceitou desde o instante e que o conector não cancelou. */
+  aceitosDesde(entidade: Entidade, desde: number): string[] {
+    return (this.sql(`SELECT chave FROM registro WHERE entidade = ? AND cancelado_em IS NULL AND enviado_em >= ?`).all(entidade, desde) as { chave: string }[]).map((r) => r.chave);
+  }
+
+  /** Número que a pessoa conhece (o da nota, e não o da transação). */
+  numeroDe(entidade: Entidade, chave: string): string | null {
+    return (this.sql(`SELECT numero FROM documento WHERE entidade = ? AND chave = ?`).get(entidade, chave) as { numero: string | null } | undefined)?.numero ?? null;
+  }
+
+  /** Diferenças da última comparação de cada tipo. */
+  diferencasAbertas(tipos: string[]): number {
+    return (this.sql(`SELECT tipo, diferencas FROM conciliacao WHERE id IN (SELECT MAX(id) FROM conciliacao GROUP BY tipo)`).all() as { tipo: string; diferencas: number }[])
+      .filter((c) => tipos.includes(c.tipo)).reduce((s, c) => s + c.diferencas, 0);
+  }
+
+  /** Grava o resultado inteiro de uma vez. Diferença que já existia mantém a data em que apareceu. */
+  gravarConciliacao(c: { tipo: 'documentos' | 'estoque'; inicio: number; desde: number | null; conferidos: number; aCaminho: number; itens: DiferencaConciliacao[] }): number {
+    const agora = this.relogio();
+    return this.transacao(() => {
+      const anterior = (this.sql(`SELECT MAX(id) AS id FROM conciliacao WHERE tipo = ?`).get(c.tipo) as { id: number | null }).id;
+      const id = Number(this.sql(`INSERT INTO conciliacao (tipo, inicio, fim, desde, conferidos, a_caminho, diferencas) VALUES (?, ?, ?, ?, ?, ?, ?)`)
+        .run(c.tipo, c.inicio, agora, c.desde, c.conferidos, c.aCaminho, c.itens.length).lastInsertRowid);
+      const ins = this.sql(
+        `INSERT INTO conciliacao_item (conciliacao_id, codigo, entidade, chave, numero, detalhe, no_erp, no_wms, visto_desde)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, COALESCE((SELECT visto_desde FROM conciliacao_item WHERE conciliacao_id = ? AND codigo = ? AND entidade = ? AND chave = ?), ?))`);
+      for (const i of c.itens) ins.run(id, i.codigo, i.entidade, i.chave, i.numero ?? null, i.detalhe, i.noErp ?? null, i.noWms ?? null, anterior, i.codigo, i.entidade, i.chave, agora);
+      this.sql(`DELETE FROM conciliacao WHERE tipo = ? AND id NOT IN (SELECT id FROM conciliacao WHERE tipo = ? ORDER BY id DESC LIMIT 30)`).run(c.tipo, c.tipo);
+      return id;
+    });
   }
 
   /** Mensagens de um registro, da mais nova para a mais antiga. */

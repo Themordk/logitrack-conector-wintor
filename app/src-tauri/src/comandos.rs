@@ -98,6 +98,32 @@ pub async fn resolver_pendencia(alvo: Value) -> Value {
 }
 
 #[tauri::command]
+pub async fn obter_conciliacao() -> Value {
+    em_segundo_plano(|| acao(servico::get("/v1/conciliacao?limite=200", Duration::from_secs(15)))).await
+}
+
+/// Diferenças da conciliação, em Documentos, num arquivo que o Excel abre direto.
+#[tauri::command]
+pub async fn salvar_planilha_conciliacao(app: AppHandle) -> Value {
+    let base = pasta_de_material(&app);
+    em_segundo_plano(move || {
+        let r = acao(servico::get("/v1/conciliacao/planilha", Duration::from_secs(30)));
+        let (Some(nome), Some(conteudo)) = (r["nome"].as_str(), r["conteudo"].as_str()) else {
+            return r;
+        };
+        match gravar_arquivos(&base, &[(nome.to_string(), conteudo.to_string())]) {
+            Ok(pasta) => {
+                let arquivo = pasta.join(nome);
+                sistema::abrir_no_explorer(&arquivo, true);
+                json!({ "ok": true, "arquivo": arquivo.display().to_string() })
+            }
+            Err(e) => json!({ "ok": false, "codigo": "FALHA_AO_GRAVAR", "mensagem": format!("Não foi possível gravar a planilha: {e}") }),
+        }
+    })
+    .await
+}
+
+#[tauri::command]
 pub async fn rodar_rotina(rotina: String) -> Value {
     em_segundo_plano(move || acao(servico::post("/v1/rotinas/rodar", json!({ "rotina": rotina }), Duration::from_secs(10)))).await
 }
@@ -207,11 +233,7 @@ pub async fn liberar_instant_client(pasta: String) -> Value {
 /// Relatório das views e scripts do banco, em Documentos, para mandar à TI.
 #[tauri::command]
 pub async fn salvar_material_ti(app: AppHandle, relatorio: Option<String>, esquema: String, filial: String) -> Value {
-    let base = app
-        .path()
-        .document_dir()
-        .or_else(|_| app.path().desktop_dir())
-        .unwrap_or_else(|_| std::env::temp_dir());
+    let base = pasta_de_material(&app);
     em_segundo_plano(move || {
         let mut arquivos: Vec<(String, String)> = Vec::new();
         if let Some(r) = relatorio {
@@ -231,7 +253,7 @@ pub async fn salvar_material_ti(app: AppHandle, relatorio: Option<String>, esque
         if arquivos.is_empty() {
             return r;
         }
-        match gravar_arquivos(&base.join("CORE LogiTrack - Conector Winthor"), &arquivos) {
+        match gravar_arquivos(&base, &arquivos) {
             Ok(pasta) => {
                 sistema::abrir_no_explorer(&pasta, false);
                 json!({ "ok": true, "pasta": pasta.display().to_string(), "aviso": aviso })
@@ -240,6 +262,15 @@ pub async fn salvar_material_ti(app: AppHandle, relatorio: Option<String>, esque
         }
     })
     .await
+}
+
+/// Pasta do conector em Documentos de quem está usando.
+fn pasta_de_material(app: &AppHandle) -> std::path::PathBuf {
+    app.path()
+        .document_dir()
+        .or_else(|_| app.path().desktop_dir())
+        .unwrap_or_else(|_| std::env::temp_dir())
+        .join("CORE LogiTrack - Conector Winthor")
 }
 
 fn gravar_arquivos(pasta: &std::path::Path, arquivos: &[(String, String)]) -> std::io::Result<std::path::PathBuf> {

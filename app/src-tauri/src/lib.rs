@@ -29,6 +29,8 @@ pub fn run() {
             comandos::detalhar_documento,
             comandos::tentar_de_novo,
             comandos::resolver_pendencia,
+            comandos::obter_conciliacao,
+            comandos::salvar_planilha_conciliacao,
             comandos::rodar_rotina,
             comandos::iniciar_servico,
             comandos::abrir_pasta_logs,

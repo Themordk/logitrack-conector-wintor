@@ -18,9 +18,10 @@ import type { Logger } from '../motor/log.js';
 import { ErroTrava } from '../motor/trava.js';
 import { VERSAO_CONECTOR } from '../motor/versao.js';
 import { executarDiagnostico } from '../winthor/diagnostico.js';
+import { lerConciliacao, planilhaConciliacao } from '../winthor/conciliacao-tela.js';
 import { emPalavras, orientar } from '../winthor/orientacoes.js';
 import { agruparPendencias, tentarDeNovo } from '../winthor/pendencias.js';
-import { tarefasWinthor } from '../winthor/leitores/tarefas.js';
+import { tarefasWinthor, tiposConciliacao } from '../winthor/leitores/tarefas.js';
 import { montarConector, type Conector, type OpcoesMontagem } from '../winthor/montagem.js';
 import { executarEmProcesso, type ExecutarPedido } from './assistente.js';
 import { rotasConfiguracao } from './configuracao.js';
@@ -145,6 +146,7 @@ export async function hospedar(op: OpcoesHospedeiro): Promise<Hospedeiro> {
       },
       hoje: conector.fila.totaisDesde(inicioDoDia()),
       rotinas: conector.rotinas(),
+      diferencas: conector.fila.diferencasAbertas(tiposConciliacao(conector.cfg)),
       ultimaCopiaEm: copia,
       fuso: situacaoFuso(conector.cfg.fuso),
     };
@@ -188,6 +190,19 @@ export async function hospedar(op: OpcoesHospedeiro): Promise<Hospedeiro> {
         const d = ehEntidade(entidade) ? detalharDocumento(c.fila, entidade, q.get('chave') ?? '', 'Winthor', emPalavras) : null;
         if (!d) return recusa(404, 'DOCUMENTO_NAO_ENCONTRADO', 'O conector não conhece este documento.');
         return { ok: true, documento: d, pendencias: agruparPendencias(c.fila, 10, d).grupos };
+      }),
+    },
+    'GET /v1/conciliacao': {
+      executar: comConector((c, _b, q) => ({
+        ok: true, simulacao: c.cfg.modo === 'simulacao', ligada: c.cfg.conciliacao.ativa, tipos: tiposConciliacao(c.cfg), horario: c.cfg.conciliacao.horario,
+        ...lerConciliacao(c.fila, tiposConciliacao(c.cfg), limite(q)),
+      })),
+    },
+    'GET /v1/conciliacao/planilha': {
+      executar: comConector((c) => {
+        const agora = new Date();
+        const p = (n: number) => String(n).padStart(2, '0');
+        return { ok: true, nome: `conciliacao-${agora.getFullYear()}-${p(agora.getMonth() + 1)}-${p(agora.getDate())}-${p(agora.getHours())}${p(agora.getMinutes())}.csv`, conteudo: planilhaConciliacao(c.fila, tiposConciliacao(c.cfg)) };
       }),
     },
     // Tentar de novo não muda dado nenhum: qualquer pessoa neste computador pode, e fica registrado.

@@ -140,6 +140,7 @@ export function rotasConfiguracao(op: OpcoesConfiguracao): Record<string, Rota> 
               intervaloSituacaoSeg: m.intervaloSituacaoSeg ?? 120, intervaloNfSeg: m.intervaloNfSeg ?? 120,
             },
             cadastros: { intervaloMin: b.cadastros?.intervaloMin ?? 15 },
+            conciliacao: { ativa: b.conciliacao?.ativa !== false, horario: b.conciliacao?.horario ?? '03:00', dias: b.conciliacao?.dias ?? 3, estoque: b.conciliacao?.estoque === true },
           },
         };
       },

@@ -89,6 +89,10 @@ export class GatewayFalso {
   antesDoGet: ((d: DocumentoWms) => Partial<DocumentoWms>)[] = [];
   /** Linhas de itens que a consulta de documento devolve no máximo. */
   maxLinhasConsulta = 1000;
+  /** Saldo físico por produto; null = consulta de estoque desligada na conexão. */
+  estoque: Map<string, number> | null = new Map();
+  /** Registros por página nas listas (o WMS real aceita até 500). */
+  paginaMaxima = 500;
   /** Produtos inativos no WMS (documento que os cita é recusado inteiro, como na v13). */
   produtosInativos = new Set<string>();
 
@@ -164,6 +168,23 @@ export class GatewayFalso {
               ...(partesGet[1] === 'documentos-saida' ? { codigo_erp_produto: i.codigo_erp_produto, codigo_erp: i.codigo_erp ?? null } : {}),
             })) },
         });
+      }
+      const forcadaLista = this.roteiroGet.shift();
+      if (forcadaLista) return this.responder(res, forcadaLista.status, forcadaLista.corpo ?? { success: false, error: { code: 'X', message: 'forcada' } }, forcadaLista.cabecalhos);
+      const pagina = <T>(todos: T[]) => {
+        const de = Number(url.searchParams.get('cursor') ?? 0);
+        const n = Math.min(this.paginaMaxima, Number(url.searchParams.get('limit') ?? 100));
+        const mais = de + n < todos.length;
+        return { linhas: todos.slice(de, de + n), metadata: { paginacao: { limit: n, has_more: mais, next_cursor: mais ? String(de + n) : null } } };
+      };
+      if (caminho === '/inventory/estoque') {
+        if (!this.estoque) return this.responder(res, 403, { success: false, error: { code: 'FORBIDDEN', message: 'Consulta de estoque desligada para esta conexão.' } });
+        const p = pagina([...this.estoque].map(([codigo_erp, fisico]) => ({ codigo_erp, descricao: `Produto ${codigo_erp}`, totais: { fisico } })));
+        return this.responder(res, 200, { success: true, data: { itens: p.linhas }, metadata: p.metadata });
+      }
+      if (partesGet[0] === 'movements' && url.searchParams.has('limit')) {
+        const p = pagina([...(this.documentos.get(partesGet[1]!)?.values() ?? [])].filter((d) => d.status !== 99).map((d) => ({ id: d.id, codigo_erp: d.codigo_erp, status: d.status })));
+        return this.responder(res, 200, { success: true, data: p.linhas, metadata: p.metadata });
       }
       return this.responder(res, 200, { success: true, data: [] });
     }

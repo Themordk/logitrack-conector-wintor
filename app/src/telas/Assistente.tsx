@@ -8,7 +8,7 @@ import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
 import { Input } from '@/components/ui/input';
 import { conector } from '@/lib/conector';
-import { faltaParaSalvar, FUSOS, type DadosConfiguracao, type RespostaConfiguracao, type ResultadoOracle, type ResultadoViews, type ResultadoWms, type SituacaoView } from '@/lib/configuracao';
+import { faltaParaSalvar, normalizarHora, FUSOS, type DadosConfiguracao, type RespostaConfiguracao, type ResultadoOracle, type ResultadoViews, type ResultadoWms, type SituacaoView } from '@/lib/configuracao';
 import type { StatusGeral } from '@/lib/tipos';
 import { cn } from '@/lib/utils';
 
@@ -69,6 +69,8 @@ export function Assistente({ status, avisar, aoFechar, aoSalvar }: {
   const mudarOrigem = (v: Partial<DadosConfiguracao['oracle']>) => setD({ ...dados, oracle: { ...dados.oracle, ...v } });
   const mudarWms = (v: Partial<DadosConfiguracao['wms']>) => { setD({ ...dados, wms: { ...dados.wms, ...v } }); setWms(null); };
   const mudarMov = (v: Partial<DadosConfiguracao['movimentos']>) => setD({ ...dados, movimentos: { ...dados.movimentos, ...v } });
+
+  const mudarCon = (v: Partial<DadosConfiguracao['conciliacao']>) => setD({ ...dados, conciliacao: { ...dados.conciliacao, ...v } });
 
   async function rodar(nome: string, fn: () => Promise<void>) {
     setOcupado(nome);
@@ -342,6 +344,25 @@ export function Assistente({ status, avisar, aoFechar, aoSalvar }: {
                     <Intervalo rotulo="Notas de entrada" unidade="segundos" min={30} max={3600} valor={dados.movimentos.intervaloNfSeg} mudar={(v) => mudarMov({ intervaloNfSeg: v })} desligado={!dados.movimentos.ativo} />
                   </div>
                 </SectionCard>
+                <SectionCard title="Conciliação diária">
+                  <div className="space-y-4">
+                    <Checkbox checked={dados.conciliacao.ativa} onChange={(ativa) => mudarCon({ ativa })}>Comparar o Winthor com o WMS todos os dias</Checkbox>
+                    {dados.conciliacao.ativa && (
+                      <>
+                        <div className="grid grid-cols-2 gap-3">
+                          <Campo rotulo="Horário" ajuda="Hora e minuto, de preferência de madrugada">
+                            {(id) => <Input id={id} className="h-9 tabular-nums" inputMode="numeric" maxLength={5} value={dados.conciliacao.horario} onChange={(e) => mudarCon({ horario: e.target.value.replace(/[^\d:]/g, '') })} onBlur={(e) => mudarCon({ horario: normalizarHora(e.target.value) })} />}
+                          </Campo>
+                          <Intervalo rotulo="Documentos comparados" unidade="dias para trás" min={1} max={30} valor={dados.conciliacao.dias} mudar={(dias) => mudarCon({ dias })} />
+                        </div>
+                        <div>
+                          <Checkbox checked={dados.conciliacao.estoque} onChange={(estoque) => mudarCon({ estoque })}>Comparar também o estoque</Checkbox>
+                          <p className="mt-1 text-caption text-muted-foreground">Ligue depois da contagem inicial no WMS. Antes disso, quase tudo aparece como diferença.</p>
+                        </div>
+                      </>
+                    )}
+                  </div>
+                </SectionCard>
                 <SectionCard title="Fuso da filial">
                   <Campo rotulo="Fuso" ajuda="As datas dos documentos do Winthor são lidas neste fuso" className="max-w-sm">
                     {(id) => (
@@ -364,6 +385,7 @@ export function Assistente({ status, avisar, aoFechar, aoSalvar }: {
                     <Resumo rotulo="WMS" valor={dados.wms.ambiente === 'producao' ? 'Produção' : 'Homologação'} situacao={situacao.wms ?? { tom: 'warning', rotulo: 'Não testado' }} />
                     <Resumo rotulo="Modo" valor={dados.modo === 'normal' ? 'Enviar ao WMS' : 'Simulação, nada é enviado'} />
                     <Resumo rotulo="Envia" valor={dados.movimentos.ativo ? `Cadastros, pedidos e notas a partir de ${dados.movimentos.dataCorte.split('-').reverse().join('/') || 'data não informada'}` : 'Só cadastros'} />
+                    <Resumo rotulo="Conciliação" valor={dados.conciliacao.ativa ? `Todo dia às ${dados.conciliacao.horario}, ${dados.conciliacao.estoque ? 'documentos e estoque' : 'só documentos'}` : 'Desligada'} />
                   </dl>
                 </SectionCard>
                 {viewsRuins.length > 0 && <Quadro tom="warning" titulo="As views ainda precisam de ajuste" texto="Você pode salvar assim mesmo. A leitura que depende de uma view incompleta fica parada, com o motivo no painel, e começa sozinha quando a TI corrigir." />}

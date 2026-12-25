@@ -16,13 +16,14 @@ function celula(v: unknown): string {
   if (typeof v === 'number') s = String(v).replace('.', ',');
   else if (typeof v === 'boolean') s = v ? 'SIM' : 'NÃO';
   else if (typeof v === 'object') s = JSON.stringify(v);
-  else s = String(v);
+  // Texto que começa como fórmula não pode ser executado pelo Excel.
+  else s = /^[=+\-@\t\r]/.test(String(v)) ? `'${String(v)}` : String(v);
   // Códigos longos só com dígitos (EAN, CNPJ) viram texto no Excel, sem notação científica.
   if (/^\d{11,}$/.test(s)) s = `="${s}"`;
   return /[;"\n\r]/.test(s) && !s.startsWith('="') ? `"${s.replace(/"/g, '""')}"` : s;
 }
 
-function csv(linhas: Record<string, unknown>[]): string {
+export function csv(linhas: Record<string, unknown>[]): string {
   const colunas: string[] = [];
   for (const l of linhas) for (const k of Object.keys(l)) if (!colunas.includes(k)) colunas.push(k);
   const corpo = linhas.map((l) => colunas.map((c) => celula(l[c])).join(';'));

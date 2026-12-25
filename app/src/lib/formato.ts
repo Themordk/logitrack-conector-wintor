@@ -21,8 +21,17 @@ export function intervalo(ms: number): string {
 
 export function duracao(ms: number | null): string {
   if (ms === null) return '';
-  return ms < 950 ? 'menos de 1 s' : `${Math.round(ms / 1000)} s`;
+  if (ms < 950) return 'menos de 1 s';
+  return ms < 120_000 ? `${Math.round(ms / 1000)} s` : `${Math.round(ms / 60_000)} min`;
 }
+
+export const dataCurta = (ts: number): string => new Date(ts).toLocaleDateString('pt-BR', { day: '2-digit', month: '2-digit' });
+
+/** Quantidade de estoque: até 3 casas, sem o -0 de conta com decimal. */
+export const quantidade = (n: number | null): string => (n === null ? '—' : (Math.round(n * 1000) / 1000 || 0).toLocaleString('pt-BR', { maximumFractionDigits: 3 }));
+
+/** Quando a rotina roda, para a tabela do painel. */
+export const quando = (r: Pick<Rotina, 'horario' | 'intervaloMs'>): string => (r.horario ? `todo dia às ${r.horario}` : `a cada ${intervalo(r.intervaloMs)}`);
 
 export const numero = (n: number | undefined): string => (n ?? 0).toLocaleString('pt-BR');
 
@@ -31,6 +40,7 @@ export function situacaoRotina(r: Rotina, oracleConectado: boolean): { tom: Tone
   if (r.rodando) return { tom: 'info', rotulo: 'Lendo' };
   if (r.erro) return { tom: 'danger', rotulo: 'Com erro' };
   if (!oracleConectado) return { tom: 'warning', rotulo: 'Esperando o banco' };
+  if (r.ultimaOkEm === null && r.horario) return { tom: 'neutral', rotulo: 'Programada' };
   if (r.ultimaOkEm === null) return { tom: 'warning', rotulo: 'Aguardando' };
   return { tom: 'success', rotulo: 'Em dia' };
 }

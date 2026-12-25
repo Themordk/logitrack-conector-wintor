@@ -84,20 +84,20 @@ export interface ContagemMovimentos {
 
 const nova = (): ContagemMovimentos => ({ lidos: 0, novos: 0, atualizados: 0, semMudanca: 0, retidos: 0, alteradosAposEnvio: 0, cancelamentos: 0, substituidos: 0, emObservacao: 0 });
 
-function blocos<T>(lista: T[], n = BLOCO_IN): T[][] {
+export function blocos<T>(lista: T[], n = BLOCO_IN): T[][] {
   const r: T[][] = [];
   for (let i = 0; i < lista.length; i += n) r.push(lista.slice(i, i + n));
   return r;
 }
 
 /** `COLUNA IN (:n0, :n1, ...)` com variáveis de ligação. */
-function inNumeros(coluna: string, numeros: number[]): { sql: string; binds: Record<string, number> } {
+export function inNumeros(coluna: string, numeros: number[]): { sql: string; binds: Record<string, number> } {
   const binds: Record<string, number> = {};
   numeros.forEach((n, i) => { binds[`n${i}`] = n; });
   return { sql: `${coluna} IN (${numeros.map((_, i) => `:n${i}`).join(', ')})`, binds };
 }
 
-async function itensPorNumero(ctx: ContextoMovimentos, leitor: LeitorErp, view: string, colunaNumero: string, filtroExtra: string, bindsExtra: Record<string, unknown>, numeros: number[]): Promise<Map<number, Linha[]>> {
+export async function itensPorNumero(ctx: { cfg: Pick<ConfigConector, 'oracle'> }, leitor: LeitorErp, view: string, colunaNumero: string, filtroExtra: string, bindsExtra: Record<string, unknown>, numeros: number[]): Promise<Map<number, Linha[]>> {
   const s = ctx.cfg.oracle.schema;
   const mapa = new Map<number, Linha[]>();
   for (const b of blocos([...new Set(numeros)])) {
@@ -281,7 +281,7 @@ async function reenviarCancelados(ctx: ContextoMovimentos, numeros: { origem: st
     for (const bloco of blocos(numeros.filter((n) => n.origem === origem).map((n) => n.numero))) {
       const docs = await lerDocumentos(ctx, async (leitor, soEstes) => {
         const inn = inNumeros('NUMERO', soEstes ?? bloco);
-        const cabs = await leitor.consultar(`SELECT * FROM ${s}.WMS_CLT_PEDIDOS_TODOS WHERE ORIGEM = :origem AND ${inn.sql}`, { origem, ...inn.binds });
+        const cabs = await leitor.consultar(`SELECT * FROM ${s}.WMS_CLT_PEDIDOS_TODOS WHERE ORIGEM = :origem AND POSICAO IN ('L', 'M') AND ${inn.sql}`, { origem, ...inn.binds });
         if (!cabs.length) return [];
         const itens = await itensPorNumero(ctx, leitor, 'WMS_CLT_PEDIDOS_ITEM', 'NUMERO', 'ORIGEM = :origem', { origem }, cabs.map((l) => Number(l.NUMERO)));
         return cabs.map((cab) => ({ cab, itens: itens.get(Number(cab.NUMERO)) ?? [] }));

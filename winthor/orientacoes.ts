@@ -48,6 +48,16 @@ const LISTA: Record<string, Orientacao> = {
   RETENTATIVAS_ESGOTADAS: { titulo: 'Falhou por mais de 24 horas', quem: 'suporte_logitrack', fazer: 'Gere o pacote de suporte no Painel e mande ao suporte. Pode tentar de novo.', acao: 'tentar' },
 };
 
+/** Diferenças da conciliação. O conector só aponta: nenhuma tem botão. */
+const DIFERENCAS: Record<string, Omit<Orientacao, 'acao'>> = {
+  FALTA_NO_WMS: { titulo: 'Está no Winthor e falta no WMS', quem: 'supervisor', fazer: 'Se a mercadoria já saiu ou entrou, acerte o estoque no WMS. Se não, chame o suporte LogiTrack para enviar o documento de novo.' },
+  CANCELADO_NO_WMS: { titulo: 'Cancelado no WMS e valendo no Winthor', quem: 'supervisor', fazer: 'Veja no WMS quem cancelou e por quê. Se está certo, cancele também no Winthor. Se foi engano, chame o suporte LogiTrack.' },
+  SO_NO_WMS: { titulo: 'Só vale no WMS', quem: 'supervisor', fazer: 'Cancele o documento no WMS. Se a separação ou a conferência já começou, estorne antes.' },
+  ITENS_DIFERENTES: { titulo: 'Itens diferentes', quem: 'supervisor', fazer: 'Compare o documento nos dois sistemas e acerte o que estiver errado.' },
+  ESTOQUE_DIFERENTE: { titulo: 'Estoque diferente', quem: 'supervisor', fazer: 'Conte o produto no depósito e acerte o sistema que estiver errado.' },
+};
+export const orientarDiferenca = (codigo: string): Omit<Orientacao, 'acao'> => DIFERENCAS[codigo] ?? { titulo: codigo, quem: 'suporte_logitrack', fazer: 'Fale com o suporte LogiTrack.' };
+
 export function orientar(codigo: string): Orientacao {
   const o = LISTA[codigo];
   if (o) return o;

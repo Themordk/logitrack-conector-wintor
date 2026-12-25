@@ -12,6 +12,7 @@ import { Fila } from '../../motor/fila/fila.js';
 import { aplicarFuso } from '../../motor/fuso.js';
 import { loggerSilencioso } from '../../motor/log.js';
 import { executarDiagnostico } from '../../winthor/diagnostico.js';
+import { conciliarDocumentos, conciliarEstoque } from '../../winthor/conciliacao.js';
 import { lerCadastros } from '../../winthor/leitores/cadastros.js';
 import { criarPosDocumento } from '../../winthor/leitores/marcacao.js';
 import { acompanharPedidos, lerNfEntrada, lerPedidos } from '../../winthor/leitores/movimentos.js';
@@ -104,7 +105,7 @@ test('diagnóstico: views, colunas e permissões conferem com o usuário do cone
   const itens = await executarDiagnostico(cfg, { lerSegredos: () => ({ oracleSenha: SENHA_CONECTOR, apiKey: gw.apiKey }), criarTransporte: () => new HttpTransporte(gw.url, gw.apiKey, 5_000, null) });
   const ruins = itens.filter((i) => ['Oracle', 'Views', 'LogiTrack'].includes(i.grupo) && i.situacao !== 'OK');
   assert.deepEqual(ruins, []);
-  assert.equal(itens.filter((i) => i.grupo === 'Views').length, 12);
+  assert.equal(itens.filter((i) => i.grupo === 'Views').length, 13);
 });
 
 test('assistente: conecta, acha o esquema, confere as views e aponta o campo e a view que faltam', async () => {
@@ -242,6 +243,36 @@ test('pedido já marcado e alterado no Winthor: cancela no WMS, reenvia a versã
   assert.equal((await acompanharPedidos(ctx())).cancelamentos, 1);
   await enviar();
   assert.equal(gw.documento('documentos-saida', 'WTH-PED-400')!.status, 9);
+});
+
+test('conciliação: acha o que falta, o que sobra e o que difere, e compara o estoque', async () => {
+  const conc = { ...ctx(), transporte, consulta: { porSegundo: 5_000, esperaMs: 1 } };
+  await pedido(500, [[1, 10], [2, 3]]);
+  await pedido(501, [[1, 4]]);
+  await pedido(502, [[3, 4]]);
+  await nota(90500, [[1, 7]]);
+  await lerPedidos(ctx());
+  await lerNfEntrada(ctx());
+  await enviar();
+  await pedido(503, [[4, 1]], { POSICAO: 'F' });
+  await conciliarDocumentos(conc);
+  const achados = () => (fila.db.prepare(`SELECT chave || ':' || codigo AS x FROM conciliacao_item WHERE conciliacao_id = (SELECT MAX(id) FROM conciliacao) ORDER BY 1`).all() as { x: string }[]).map((l) => l.x);
+  assert.deepEqual(achados().filter((x) => /-(50\d|90500):/.test(x)), ['WTH-PED-503:FALTA_NO_WMS']);
+
+  await dba.execute(`UPDATE ${ESQUEMA}.PCPEDC SET DTCANCEL = SYSDATE, POSICAO = 'C' WHERE NUMPED = 501`);
+  await dba.commit();
+  gw.documento('documentos-saida', 'WTH-PED-502')!.itens[0]!.quantidade = 9;
+  gw.documentos.get('documentos-entrada')!.delete('WTH-NFE-90500');
+  await conciliarDocumentos(conc);
+  assert.deepEqual(achados().filter((x) => /-(50\d|90500):/.test(x)), ['WTH-NFE-90500:FALTA_NO_WMS', 'WTH-PED-501:SO_NO_WMS', 'WTH-PED-502:ITENS_DIFERENTES', 'WTH-PED-503:FALTA_NO_WMS']);
+
+  await inserir(dba, 'PCEST', [
+    { CODFILIAL: FILIAL, CODPROD: 1, QTESTGER: 100, QTRESERV: 0, QTBLOQUEADA: 0 }, { CODFILIAL: FILIAL, CODPROD: 2, QTESTGER: 5.5, QTRESERV: 1, QTBLOQUEADA: 0 },
+    { CODFILIAL: FILIAL, CODPROD: 3, QTESTGER: 0, QTRESERV: 0, QTBLOQUEADA: 0 }, { CODFILIAL: '99', CODPROD: 4, QTESTGER: 70, QTRESERV: 0, QTBLOQUEADA: 0 },
+  ]);
+  await dba.commit();
+  gw.estoque = new Map([['WTH-PROD-1', 100], ['WTH-PROD-2', 5]]);
+  assert.deepEqual(await conciliarEstoque(conc), { conferidos: 2, aCaminho: 0, diferencas: 1 });
 });
 
 test('permissões mínimas: o usuário do conector não altera nada além da marcação', async () => {

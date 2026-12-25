@@ -1,11 +1,13 @@
 /** Dados inventados para ver as telas no navegador: http://127.0.0.1:1421/?cenario=erro */
 import type { DadosConfiguracao, RespostaConfiguracao, RespostaTeste, ResultadoViews, SituacaoView } from './configuracao';
-import type { DetalheDocumento, Documento, GrupoPendencias, StatusGeral } from './tipos';
+import type { DetalheDocumento, Documento, GrupoConciliacao, GrupoPendencias, StatusGeral } from './tipos';
 
 const min = 60_000;
 const agora = Date.now();
+/** Hoje às 03:00 (ou ontem, para quem abre de madrugada). */
+const as3 = (() => { const d = new Date(); d.setHours(3, 0, 0, 0); return d.getTime() > agora ? d.getTime() - 1440 * min : d.getTime(); })();
 const rotina = (nome: string, titulo: string, intervaloMs: number, haMs: number, ms: number, extra = {}) => ({
-  nome, titulo, intervaloMs, pausada: false, rodando: false, ultimaEm: agora - haMs, ultimaDuracaoMs: ms, ultimaOkEm: agora - haMs, erro: null, ...extra,
+  nome, titulo, intervaloMs, horario: null as string | null, pausada: false, rodando: false, ultimaEm: agora - haMs, ultimaDuracaoMs: ms, ultimaOkEm: agora - haMs, erro: null, ...extra,
 });
 
 const base: StatusGeral = {
@@ -22,7 +24,9 @@ const base: StatusGeral = {
       rotina('pedidos', 'Pedidos e requisições', min, 25_000, 640),
       rotina('situacao-pedidos', 'Cancelamento e mudança de pedidos', 2 * min, 70_000, 900),
       rotina('nf-entrada', 'Notas de entrada', 2 * min, 95_000, 1800),
+      rotina('conciliacao', 'Conciliação com o WMS', 1440 * min, agora - as3, 212_000, { horario: '03:00' }),
     ],
+    diferencas: 19,
     ultimaCopiaEm: agora - 8 * 60 * min, fuso: { fuso: 'America/Sao_Paulo', sistema: 'America/Sao_Paulo', igual: true },
   },
 };
@@ -39,7 +43,7 @@ function cenario(): StatusGeral {
       ...base, indicador: { nivel: 'erro', titulo: 'Sem o Winthor', detalhe: '' },
       conector: { ...c, oracle: { conectado: false, versao: null, erro: 'Servidor Oracle não respondeu na porta informada (listener desligado ou firewall).', desde: agora - 12 * min }, fila: { ...c.fila!, pendencias: 0, emQuarentena: 0 } },
     };
-    case 'bom': return { ...base, indicador: { nivel: 'ok', titulo: 'Funcionando', detalhe: '' }, conector: { ...c, ambiente: 'producao', fila: { ...c.fila!, aguardando: 0, pendencias: 0, emQuarentena: 0, notasEmObservacao: 0 } } };
+    case 'bom': return { ...base, indicador: { nivel: 'ok', titulo: 'Funcionando', detalhe: '' }, conector: { ...c, ambiente: 'producao', fila: { ...c.fila!, aguardando: 0, pendencias: 0, emQuarentena: 0, notasEmObservacao: 0 }, diferencas: 0 } };
     default: return base;
   }
 }
@@ -98,12 +102,30 @@ function detalhe(chave: string): DetalheDocumento {
   };
 }
 
+const con = (codigo: string, titulo: string, fazer: string, itens: [string, string, string, number, number?, number?][], total = itens.length): GrupoConciliacao => ({
+  codigo, titulo, quem: 'supervisor', fazer, total,
+  itens: itens.map(([chave, numero, detalhe, dias, noErp, noWms]) => ({ entidade: chave.includes('-PED-') ? 'documento_saida' : chave.includes('-NFE-') ? 'documento_entrada' : 'produto', chave, numero, detalhe, noErp: noErp ?? null, noWms: noWms ?? null, conhecido: !detalhe.includes('não chegou a enviar'), desde: as3 - dias * 1440 * min })),
+});
+const diferencas: GrupoConciliacao[] = [
+  con('FALTA_NO_WMS', 'Está no Winthor e falta no WMS', 'Se a mercadoria já saiu ou entrou, acerte o estoque no WMS. Se não, chame o suporte LogiTrack para enviar o documento de novo.', [
+    ['WTH-PED-48057', '48057', 'Já faturado no Winthor e não está no WMS. O conector não chegou a enviar.', 0]]),
+  con('SO_NO_WMS', 'Só vale no WMS', 'Cancele o documento no WMS. Se a separação ou a conferência já começou, estorne antes.', [
+    ['WTH-PED-47990', '47990', 'Cancelado no Winthor e continua valendo no WMS.', 1], ['WTH-NFE-90250', '5471-1', 'Não existe mais no Winthor e continua valendo no WMS.', 0]]),
+  con('ITENS_DIFERENTES', 'Itens diferentes', 'Compare o documento nos dois sistemas e acerte o que estiver errado.', [
+    ['WTH-NFE-90288', '5498-1', 'Produto 40: WMS 118, Winthor 120; produto 1207: WMS não tem (Winthor 24)', 0]]),
+  con('ESTOQUE_DIFERENTE', 'Estoque diferente', 'Conte o produto no depósito e acerte o sistema que estiver errado.', ([
+    ['31', 'ARROZ TIPO 1 5 KG', 1240, 1180, 2], ['1207', 'CAFE TORRADO 250 G', 0, 48, 0], ['880', 'OLEO DE SOJA 900 ML', 360, 336, 5], ['153', 'FEIJAO CARIOCA 1 KG', 512, 530, 1], ['266', 'ACUCAR CRISTAL 1 KG', 90, 102, 0],
+    ['379', 'SAL REFINADO 1 KG', 44, 36, 0], ['492', 'QUEIJO MUSSARELA PECA', 38.42, 35.9, 3], ['605', 'LEITE EM PO 400 G', 72, 70, 0], ['718', 'MACARRAO 500 G', 15, 16, 0], ['831', 'BISCOITO MAISENA 400 G', 200, 199, 0],
+    ['944', 'VINAGRE 750 ML', 61, 60, 0], ['1057', 'FARINHA DE MANDIOCA 1 KG', 33, 34, 0], ['1170', 'EXTRATO DE TOMATE 340 G', 120, 119, 1], ['1283', 'SABAO EM BARRA 1 KG', 8, 9, 0], ['1396', 'DETERGENTE 500 ML', 27, 28, 0],
+  ] as [string, string, number, number, number][]).map(([n, nome, w, l, d]) => [`WTH-PROD-${n}`, n, nome, d, w, l])),
+];
+
 const oracleVazio = { servidor: '', porta: 1521, servico: '', usuario: 'LOGITRACK_CONECTOR', senha: '', connectString: '', schema: '', filial: '', modoThick: false, libDir: '' };
 const configuracao = (): RespostaConfiguracao => ({
   ok: true, existe: false, temSenha: false, temChave: false, urlProducao: 'https://wms.exemplo/integration-gateway', instantClient: [],
   dados: {
     oracle: oracleVazio, wms: { ambiente: 'producao', urlBase: 'https://wms.exemplo/integration-gateway', chave: '', proxy: '' }, modo: 'simulacao', fuso: 'America/Fortaleza',
-    movimentos: { ativo: false, dataCorte: '', intervaloPedidosSeg: 60, intervaloSituacaoSeg: 120, intervaloNfSeg: 120 }, cadastros: { intervaloMin: 15 },
+    movimentos: { ativo: false, dataCorte: '', intervaloPedidosSeg: 60, intervaloSituacaoSeg: 120, intervaloNfSeg: 120 }, cadastros: { intervaloMin: 15 }, conciliacao: { ativa: true, horario: '03:00', dias: 3, estoque: false },
   },
 });
 
@@ -127,6 +149,7 @@ function testar(rotina: string, corpo: { oracle?: DadosConfiguracao['oracle']; w
         { nome: 'QTD_ITENS', para: 'Quantidade de itens, usada para conferir se todos vieram', problema: 'falta' },
         { nome: 'DATA_ENTRADA', para: 'Data de entrada', problema: 'tipo', esperado: 'data', encontrado: 'VARCHAR2' }] }),
       view('NFENT_ITEM', 'Itens das notas de entrada', 6), view('PEDIDOS', 'Pedidos de venda e requisições', 16), view('PEDIDOS_ITEM', 'Itens dos pedidos', 6),
+      view('PEDIDOS_TODOS', 'Pedidos já importados ou faturados, para reenvio e conciliação', 13), view('ESTOQUE', 'Saldo de estoque, para a conciliação', 4),
       view('PEDIDOS_SITUACAO', 'Cancelamento e mudança dos pedidos', 10, { situacao: 'falta', mensagem: 'View não encontrada em WINTHOR, ou o usuário do conector não tem permissão de leitura nela.' }),
     ],
   };
@@ -152,6 +175,18 @@ export async function simular(comando: string, args?: Record<string, unknown>): 
     return { ok: true, mensagem: 'Pendência resolvida.' };
   }
   if (comando === 'tentar_de_novo') return { ok: true, mensagem: 'Tentando de novo agora.' };
+  if (comando === 'salvar_planilha_conciliacao') return { ok: true, arquivo: 'C:\\Users\\voce\\Documents\\CORE LogiTrack - Conector Winthor\\conciliacao-2026-12-28-0912.csv' };
+  if (comando === 'obter_conciliacao') {
+    const c = new URLSearchParams(location.search).get('cenario');
+    const base = { ok: true, simulacao: c === 'simulacao', ligada: true, horario: '03:00', tipos: c === 'simulacao' ? [] : c === 'sem-estoque' ? ['documentos'] : ['documentos', 'estoque'] };
+    if (c === 'simulacao' || c === 'primeira') return { ...base, documentos: null, estoque: null, grupos: [] };
+    const zero = c === 'bom';
+    return {
+      ...base, documentos: { em: as3 + 3 * min, desde: as3 - 3 * 1440 * min, conferidos: 1318, aCaminho: 3, diferencas: zero ? 0 : 4 },
+      estoque: c === 'sem-estoque' ? null : { em: as3 + 4 * min, desde: null, conferidos: 3412, aCaminho: 0, diferencas: zero ? 0 : 15 },
+      grupos: zero ? [] : diferencas.filter((g) => c !== 'sem-estoque' || g.codigo !== 'ESTOQUE_DIFERENTE'),
+    };
+  }
   if (comando === 'ler_configuracao') return configuracao();
   if (comando === 'testar_configuracao') return testar(String(args!.rotina), args!.corpo as Parameters<typeof testar>[1]);
   if (comando === 'salvar_material_ti') return { ok: true, pasta: 'C:\\Users\\voce\\Documents\\CORE LogiTrack - Conector Winthor' };
