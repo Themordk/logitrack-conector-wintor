@@ -538,7 +538,7 @@ dependencies = [
 
 [[package]]
 name = "core-logitrack-conector"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "serde",
  "serde_json",
@@ -547,6 +547,7 @@ dependencies = [
  "tauri-plugin-notification",
  "tauri-plugin-single-instance",
  "ureq",
+ "windows-sys 0.61.2",
  "winreg 0.52.0",
  "zip",
 ]

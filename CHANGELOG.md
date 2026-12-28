@@ -1,5 +1,9 @@
 # Histórico de versões
 
+## 0.6.1 · em teste
+
+- Corrigido: em Windows sem PowerShell (edições "Lite"), usar a pasta do Instant Client, salvar a configuração ou iniciar o serviço pelo aplicativo falhava com "The system cannot find the path specified". A permissão de administrador agora é pedida direto ao Windows.
+
 ## 0.6.0 · em teste
 
 **Configuração dentro do aplicativo**
