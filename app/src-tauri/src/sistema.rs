@@ -1,8 +1,7 @@
-//! Programas do Windows chamados pelo aplicativo: sc.exe, explorer e
-//! PowerShell para pedir permissão de administrador. Nenhum valor externo
-//! entra no texto do script: vai por variável de ambiente.
+//! Programas do Windows chamados pelo aplicativo: sc.exe, explorer e o
+//! pedido de permissão de administrador.
 
-use std::process::{Command, Output};
+use std::process::Command;
 
 #[cfg(windows)]
 use std::os::windows::process::CommandExt;
@@ -19,43 +18,6 @@ pub fn comando(programa: &str) -> Command {
     c
 }
 
-fn powershell_exe() -> String {
-    let raiz = std::env::var("SystemRoot")
-        .or_else(|_| std::env::var("windir"))
-        .unwrap_or_else(|_| String::from(r"C:\Windows"));
-    format!(r"{raiz}\System32\WindowsPowerShell\v1.0\powershell.exe")
-}
-
-/// Base64 do texto em UTF-16LE, formato do -EncodedCommand.
-pub fn codificar_script(script: &str) -> String {
-    let bytes: Vec<u8> = script.encode_utf16().flat_map(|u| u.to_le_bytes()).collect();
-    base64(&bytes)
-}
-
-fn base64(dados: &[u8]) -> String {
-    const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut s = String::with_capacity(dados.len().div_ceil(3) * 4);
-    for bloco in dados.chunks(3) {
-        let b = [bloco[0], *bloco.get(1).unwrap_or(&0), *bloco.get(2).unwrap_or(&0)];
-        let n = (u32::from(b[0]) << 16) | (u32::from(b[1]) << 8) | u32::from(b[2]);
-        s.push(T[(n >> 18) as usize & 63] as char);
-        s.push(T[(n >> 12) as usize & 63] as char);
-        s.push(if bloco.len() > 1 { T[(n >> 6) as usize & 63] as char } else { '=' });
-        s.push(if bloco.len() > 2 { T[n as usize & 63] as char } else { '=' });
-    }
-    s
-}
-
-pub fn powershell(script: &str, env: &[(&str, &str)]) -> std::io::Result<Output> {
-    let mut c = comando(&powershell_exe());
-    c.args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-EncodedCommand"])
-        .arg(codificar_script(&format!("$ProgressPreference = 'SilentlyContinue'\n{script}")));
-    for (k, v) in env {
-        c.env(k, v);
-    }
-    c.output()
-}
-
 /// Resultado de um programa executado com permissão de administrador.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Elevado {
@@ -64,37 +26,54 @@ pub enum Elevado {
     Erro(String),
 }
 
-const SCRIPT_ELEVAR: &str = r#"
-try {
-  $p = Start-Process -FilePath $env:LT_EXE -ArgumentList $env:LT_ARGS -Verb RunAs -Wait -PassThru -WindowStyle Hidden -ErrorAction Stop
-  Write-Output ('SAIDA:' + $p.ExitCode)
-} catch {
-  $e = $_.Exception
-  $codigos = @($e.NativeErrorCode, $e.InnerException.NativeErrorCode)
-  if ($codigos -contains 1223) { Write-Output 'CANCELADO' } else { Write-Output ('ERRO:' + $e.Message) }
-}
-"#;
-
 /// Executa um programa pedindo permissão de administrador (UAC) e espera
 /// terminar. `argumentos` já vem montado e conferido por quem chama.
+/// Direto pela API do Windows: as edições "Lite" não têm PowerShell.
+#[cfg(windows)]
 pub fn executar_elevado(exe: &str, argumentos: &str) -> Elevado {
-    match powershell(SCRIPT_ELEVAR, &[("LT_EXE", exe), ("LT_ARGS", argumentos)]) {
-        Ok(saida) => interpretar_elevado(&String::from_utf8_lossy(&saida.stdout)),
-        Err(e) => Elevado::Erro(e.to_string()),
+    use windows_sys::Win32::Foundation::{CloseHandle, ERROR_CANCELLED, WAIT_OBJECT_0};
+    use windows_sys::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE};
+    use windows_sys::Win32::System::Threading::{GetExitCodeProcess, WaitForSingleObject, INFINITE};
+    use windows_sys::Win32::UI::Shell::{ShellExecuteExW, SEE_MASK_FLAG_NO_UI, SEE_MASK_NOASYNC, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, SW_HIDE};
+
+    let texto = |t: &str| -> Vec<u16> { t.encode_utf16().chain(std::iter::once(0)).collect() };
+    let (verbo, arquivo, parametros) = (texto("runas"), texto(exe), texto(argumentos));
+    let falha = |e: std::io::Error| Elevado::Erro(format!("O Windows não abriu a permissão de administrador: {e}"));
+
+    // SAFETY: os textos terminam em zero e vivem até o fim da função; o processo é fechado antes de sair.
+    unsafe {
+        let com = CoInitializeEx(std::ptr::null(), (COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) as u32);
+        let mut info: SHELLEXECUTEINFOW = std::mem::zeroed();
+        info.cbSize = std::mem::size_of::<SHELLEXECUTEINFOW>() as u32;
+        info.fMask = SEE_MASK_NOCLOSEPROCESS | SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI;
+        info.hwnd = GetForegroundWindow();
+        info.lpVerb = verbo.as_ptr();
+        info.lpFile = arquivo.as_ptr();
+        info.lpParameters = parametros.as_ptr();
+        info.nShow = SW_HIDE;
+        let abriu = ShellExecuteExW(&mut info) != 0;
+        let erro = std::io::Error::last_os_error();
+        if com >= 0 {
+            CoUninitialize();
+        }
+        if !abriu {
+            return if erro.raw_os_error() == Some(ERROR_CANCELLED as i32) { Elevado::Cancelado } else { falha(erro) };
+        }
+        if info.hProcess.is_null() {
+            return Elevado::Erro("O Windows não informou o resultado do programa.".into());
+        }
+        let mut codigo: u32 = 0;
+        let terminou = WaitForSingleObject(info.hProcess, INFINITE) == WAIT_OBJECT_0 && GetExitCodeProcess(info.hProcess, &mut codigo) != 0;
+        let erro = std::io::Error::last_os_error();
+        CloseHandle(info.hProcess);
+        if terminou { Elevado::Saida(codigo as i32) } else { falha(erro) }
     }
 }
 
-pub fn interpretar_elevado(texto: &str) -> Elevado {
-    let linha = texto.lines().map(str::trim).rfind(|l| !l.is_empty()).unwrap_or("");
-    if linha == "CANCELADO" {
-        Elevado::Cancelado
-    } else if let Some(n) = linha.strip_prefix("SAIDA:") {
-        n.trim().parse().map(Elevado::Saida).unwrap_or_else(|_| Elevado::Erro(linha.to_string()))
-    } else if let Some(m) = linha.strip_prefix("ERRO:") {
-        Elevado::Erro(m.trim().to_string())
-    } else {
-        Elevado::Erro(if linha.is_empty() { "sem resposta do Windows".into() } else { linha.to_string() })
-    }
+#[cfg(not(windows))]
+pub fn executar_elevado(_exe: &str, _argumentos: &str) -> Elevado {
+    Elevado::Erro("Só funciona no Windows.".into())
 }
 
 /// Abre uma pasta no Explorador de Arquivos (ou seleciona um arquivo).
@@ -119,23 +98,14 @@ pub fn abrir_no_explorer(caminho: &std::path::Path, selecionar: bool) {
 mod testes {
     use super::*;
 
+    // O usuário do GitHub já é administrador: o Windows não mostra a pergunta.
+    #[cfg(windows)]
     #[test]
-    fn base64_igual_ao_padrao() {
-        assert_eq!(base64(b""), "");
-        assert_eq!(base64(b"f"), "Zg==");
-        assert_eq!(base64(b"fo"), "Zm8=");
-        assert_eq!(base64(b"foo"), "Zm9v");
-        assert_eq!(base64(b"foobar"), "Zm9vYmFy");
-        // "a" em UTF-16LE
-        assert_eq!(codificar_script("a"), "YQA=");
-    }
-
-    #[test]
-    fn interpreta_resposta_da_elevacao() {
-        assert_eq!(interpretar_elevado("SAIDA:0\r\n"), Elevado::Saida(0));
-        assert_eq!(interpretar_elevado("\nSAIDA:1"), Elevado::Saida(1));
-        assert_eq!(interpretar_elevado("CANCELADO\r\n"), Elevado::Cancelado);
-        assert_eq!(interpretar_elevado("ERRO:arquivo não encontrado"), Elevado::Erro("arquivo não encontrado".into()));
-        assert!(matches!(interpretar_elevado(""), Elevado::Erro(_)));
+    fn executa_como_administrador_sem_powershell() {
+        let cmd = format!(r"{}\System32\cmd.exe", std::env::var("SystemRoot").unwrap());
+        assert_eq!(executar_elevado(&cmd, "/c exit 7"), Elevado::Saida(7));
+        assert_eq!(executar_elevado(&cmd, "/c exit 0"), Elevado::Saida(0));
+        let Elevado::Erro(m) = executar_elevado(r"C:\pasta que nao existe\x.exe", "") else { panic!("deveria falhar") };
+        assert!(m.starts_with("O Windows não abriu"), "{m}");
     }
 }

@@ -53,6 +53,9 @@
 
 **Banco do Winthor**
 - Script 02 na versão 1.3: views novas `WMS_CLT_PEDIDOS_TODOS`, `WMS_CLT_ESTOQUE`, `WMS_CLT_NFSAIDA` e `WMS_CLT_VERSAO`. É preciso aplicar os scripts 02 e 04 de novo; o assistente mostra o que falta.
+## 0.6.1 · em teste
+
+- Corrigido: em Windows sem PowerShell (edições "Lite"), usar a pasta do Instant Client, salvar a configuração ou iniciar o serviço pelo aplicativo falhava com "The system cannot find the path specified". A permissão de administrador agora é pedida direto ao Windows.
 
 ## 0.6.0 · em teste
 
