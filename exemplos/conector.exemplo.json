@@ -1,8 +1,9 @@
 {
   "ambiente": "homologacao",
-  "modo": "normal",
+  "modo": "simulacao",
+  "fuso": "America/Sao_Paulo",
   "api": {
-    "urlBase": "https://dcpmykhxysvxnpgmlyli.supabase.co/functions/v1/integration-gateway",
+    "urlBase": "https://ENDERECO-DA-API-DO-WMS/functions/v1/integration-gateway",
     "timeoutMs": 35000,
     "concorrencia": 2,
     "proxy": null
@@ -18,21 +19,13 @@
     "libDir": null
   },
   "fila": {
-    "arquivo": "dados/fila.db",
     "retencaoDias": 30,
     "dependenciaTimeoutHoras": 2,
     "retentativaMaxHoras": 24
   },
   "log": {
-    "pasta": "logs",
     "nivel": "info",
     "retencaoDias": 90
-  },
-  "segredos": {
-    "arquivo": "config/segredos.dat"
-  },
-  "simulacao": {
-    "pastaSaida": "simulacao"
   },
   "movimentos": {
     "ativo": false,
@@ -45,6 +38,13 @@
     "intervaloSituacaoSeg": 120,
     "intervaloNfSeg": 120,
     "janelaNfDias": 7,
-    "acompanhamentoNfDias": 30
+    "acompanhamentoNfDias": 30,
+    "estabilidadeNfSeg": 120
+  },
+  "cadastros": {
+    "intervaloMin": 15
+  },
+  "copias": {
+    "manter": 7
   }
 }

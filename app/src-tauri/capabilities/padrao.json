@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "padrao",
+  "description": "Janela principal: eventos do Rust (pedidos da bandeja).",
+  "windows": ["main"],
+  "permissions": ["core:default"]
+}

@@ -1,0 +1,63 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+/* Tokens copiados do WMS (src/index.css), tema escuro. Fontes vão no
+   aplicativo (sem depender da internet). */
+@layer base {
+  :root {
+    --background: 222 47% 7%;
+    --foreground: 213 31% 91%;
+    --card: 222 40% 10%;
+    --card-foreground: 213 31% 91%;
+    --primary: 217 91% 60%;
+    --primary-foreground: 222 47% 7%;
+    --secondary: 222 35% 16%;
+    --secondary-foreground: 213 31% 91%;
+    --muted: 222 35% 14%;
+    --muted-foreground: 215 20% 55%;
+    --accent: 222 35% 16%;
+    --accent-foreground: 213 31% 91%;
+    --destructive: 0 84% 60%;
+    --destructive-foreground: 210 40% 98%;
+    --border: 222 35% 18%;
+    --input: 222 35% 18%;
+    --ring: 217 91% 60%;
+    --radius: 0.5rem;
+
+    --success: 152 55% 48%;
+    --success-foreground: 152 60% 8%;
+    --warning: 38 92% 55%;
+    --warning-foreground: 38 90% 10%;
+    --danger: 0 72% 60%;
+    --danger-foreground: 0 0% 100%;
+    --info: 213 80% 62%;
+    --info-foreground: 222 47% 7%;
+    --neutral: 215 16% 58%;
+    --neutral-foreground: 222 47% 7%;
+
+    --shadow-overlay: 0 8px 24px rgb(0 0 0 / 0.45), 0 1px 2px rgb(0 0 0 / 0.3);
+
+    --surface-1: 222 47% 7%;
+    --surface-2: 222 40% 10%;
+    --surface-3: 222 35% 14%;
+    --surface-4: 222 35% 18%;
+    color-scheme: dark;
+  }
+}
+
+@layer base {
+  * { @apply border-border; }
+  html, body, #root { height: 100%; }
+  body {
+    @apply bg-background text-foreground text-body antialiased;
+    font-family: 'Inter', sans-serif;
+    font-feature-settings: "rlig" 1, "calt" 1;
+    user-select: none;
+    cursor: default;
+  }
+  input, textarea, .selecionavel { user-select: text; }
+  ::-webkit-scrollbar { width: 6px; height: 6px; }
+  ::-webkit-scrollbar-track { background: hsl(var(--surface-1)); }
+  ::-webkit-scrollbar-thumb { background: hsl(var(--surface-4)); border-radius: 3px; }
+}

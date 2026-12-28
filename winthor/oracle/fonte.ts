@@ -9,9 +9,11 @@
  */
 import oracledb from 'oracledb';
 import type { ConfigConector } from '../../motor/config.js';
+import type { FonteErp, LeitorErp, Linha } from '../../motor/fonte.js';
 import type { Logger } from '../../motor/log.js';
+import { esperar } from '../../motor/util.js';
 
-export type Linha = Record<string, unknown>;
+export type { Linha };
 
 /** Como o pedido está no Winthor no instante da marcação (lido com o cabeçalho travado). */
 export interface EstadoPedidoWinthor {
@@ -32,9 +34,7 @@ export type ResultadoMarcacao =
   /** Pedido em uso no Winthor (travado por outra sessão): NADA foi gravado; tentar depois. */
   | { resultado: 'ocupado'; motivo: string };
 
-export interface FonteDados {
-  consultar<T extends Linha = Linha>(sql: string, binds?: Record<string, unknown>, maxLinhas?: number): Promise<T[]>;
-  emBlocos<T extends Linha = Linha>(sql: string, binds: Record<string, unknown>, tamanho: number, aoBloco: (linhas: T[]) => Promise<void>): Promise<number>;
+export interface FonteDados extends FonteErp {
   testarPermissaoMarcacao(): Promise<void>;
   /**
    * Marca o pedido como importado pelo WMS SOMENTE se `conferir` aprovar o estado atual do
@@ -42,10 +42,6 @@ export interface FonteDados {
    * e a gravação ninguém altera o pedido.
    */
   marcarPedidoConferido(numped: number, conferir: (estado: EstadoPedidoWinthor) => string | null): Promise<ResultadoMarcacao>;
-  versaoServidor(): string;
-  /** "Thin" ou "Thick · Instant Client 19.32.0.0.0". */
-  descricaoDriver?(): string;
-  fechar(): Promise<void>;
 }
 
 let clienteThickIniciado = false;
@@ -120,6 +116,41 @@ export class FonteOracle implements FonteDados {
     const ms = Date.now() - inicio;
     if (ms > 30_000) this.log.warn('oracle.consulta_lenta', { ms, sql: sql.slice(0, 200) });
     return (r.rows ?? []) as T[];
+  }
+
+  /**
+   * Transação só de leitura: todas as consultas veem o banco no instante da primeira, sem
+   * travar ninguém no Winthor.
+   */
+  async naMesmaFoto<T>(fn: (leitor: LeitorErp) => Promise<T>): Promise<T> {
+    for (let tentativa = 1; ; tentativa++) {
+      try {
+        return await this.umaFoto(fn);
+      } catch (e) {
+        // O Oracle recusa a foto por alguns segundos quando uma tabela acabou de ser mexida
+        // (ORA-01466, manutenção do Winthor) ou quando a leitura demorou demais (ORA-01555).
+        const msg = (e as Error).message ?? '';
+        if (tentativa >= 4 || !/ORA-(01466|01555)/.test(msg)) throw e;
+        this.log.warn('oracle.foto_refeita', { tentativa, mensagem: msg.split('\n')[0] });
+        await esperar(tentativa * 2_000);
+      }
+    }
+  }
+
+  private async umaFoto<T>(fn: (leitor: LeitorErp) => Promise<T>): Promise<T> {
+    return this.comConexao(async (c) => {
+      await c.execute('SET TRANSACTION READ ONLY');
+      try {
+        return await fn({
+          consultar: async <L extends Linha = Linha>(sql: string, binds: Record<string, unknown> = {}, maxLinhas = 0) => {
+            const r = await c.execute<L>(sql, binds as oracledb.BindParameters, { outFormat: oracledb.OUT_FORMAT_OBJECT, maxRows: maxLinhas, fetchArraySize: 1000 });
+            return (r.rows ?? []) as L[];
+          },
+        });
+      } finally {
+        await c.rollback().catch(() => undefined);
+      }
+    });
   }
 
   /** Lê o resultado em blocos (padrão 5.000 linhas) sem carregar tudo na memória. */

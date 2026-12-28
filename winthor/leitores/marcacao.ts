@@ -28,19 +28,13 @@
  *   - modo simulação                        -> nunca marca
  */
 import type { ConfigConector } from '../../motor/config.js';
-import { ENTIDADES } from '../../motor/contrato.js';
 import { BloqueioPosProcessamento, type PosProcessador } from '../../motor/envio/despachante.js';
-import { ErroTransporte, type Transporte } from '../../motor/envio/transporte.js';
+import { conferirNoWms, DivergenciaWms, type DocumentoConferido } from '../../motor/envio/conferencia.js';
+import type { Transporte } from '../../motor/envio/transporte.js';
 import type { Fila, Mensagem } from '../../motor/fila/fila.js';
 import type { Logger } from '../../motor/log.js';
 import type { EstadoPedidoWinthor, FonteDados } from '../oracle/fonte.js';
-import { randomUUID } from 'node:crypto';
 import { diferencasItens, origemDoCodigo, quantidadesPorProduto } from './mapa-movimentos.js';
-
-/** Respostas do envio que significam "o WMS tem o documento inteiro". */
-export const STATUS_ACEITE_COMPLETO = new Set(['created', 'repaired', 'already_exists', 'already_processed']);
-/** Status do documento no WMS que impedem a marcação (8 cancelando, 9 cancelado, 99 excluído). */
-const STATUS_WMS_INATIVO = new Set([8, 9, 99]);
 
 export interface OpcoesMarcador {
   fila: Fila;
@@ -58,72 +52,48 @@ function bloquear(chave: string, motivo: string): never {
   });
 }
 
-/** Produto -> quantidade do que foi ENVIADO (payload da mensagem). */
-function itensEnviados(m: Mensagem): Map<string, number> {
-  const p = JSON.parse(m.payload ?? '{}') as { itens?: { produto_codigo_erp: string; quantidade: number }[] };
-  return quantidadesPorProduto((p.itens ?? []).map((i) => ({ produto: String(i.produto_codigo_erp), quantidade: Number(i.quantidade) })));
-}
-
-/** Prova 2: lê o documento no WMS e compara com o que foi enviado. Devolve os itens do WMS. */
-async function conferirNoWms(op: OpcoesMarcador, m: Mensagem, numeroPedido: number): Promise<Map<string, number>> {
-  const caminho = `${ENTIDADES.documento_saida.caminho}/${encodeURIComponent(m.codigo_erp)}`;
-  let resp;
-  try {
-    resp = await op.transporte.enviar({ metodo: 'GET', caminho, cabecalhos: { 'x-request-id': randomUUID() }, timeoutMs: op.timeoutMs });
-  } catch (e) {
-    throw new Error(`WMS indisponível para conferência (${e instanceof ErroTransporte ? e.tipo : 'erro'}): ${(e as Error).message}`);
-  }
-  if (resp.status === 429 || resp.status >= 500 || resp.status === 408) throw new Error(`WMS indisponível para conferência (HTTP ${resp.status}).`);
-  if (resp.status === 401) throw new Error('API Key recusada na conferência (HTTP 401).');
-  if (resp.status === 404) bloquear(m.chave, 'o WMS não encontrou o pedido na leitura de conferência');
-  if (resp.status !== 200 || resp.corpo?.success !== true || !resp.corpo?.data || typeof resp.corpo.data !== 'object') {
-    bloquear(m.chave, `resposta inesperada do WMS na conferência (HTTP ${resp.status})`);
-  }
-  const d = resp.corpo.data as Record<string, any>;
-  if (String(d.codigo_erp ?? '') !== m.codigo_erp) bloquear(m.chave, `o WMS devolveu outro documento (${String(d.codigo_erp)})`);
-  if (d.id_alteracao !== null && d.id_alteracao !== undefined) bloquear(m.chave, `o WMS devolveu uma alteração (${String(d.id_alteracao)}) em vez do original`);
-  if (m.id_logitrack && String(d.id ?? '') !== m.id_logitrack) bloquear(m.chave, 'o documento no WMS não é o mesmo que foi aceito no envio');
-  const status = Number(d.status);
-  if (!Number.isFinite(status)) bloquear(m.chave, 'o WMS não informou o status do documento');
-  if (STATUS_WMS_INATIVO.has(status)) bloquear(m.chave, `o pedido está ${status === 99 ? 'excluído' : 'cancelado'} no WMS (status ${status})`);
-  if (Number(d.numero_pedido) !== numeroPedido) bloquear(m.chave, `número do pedido diferente no WMS (${String(d.numero_pedido)})`);
-
-  const linhas = Array.isArray(d.documento_saida_item) ? (d.documento_saida_item as Record<string, unknown>[]) : null;
-  if (!linhas || linhas.length === 0) bloquear(m.chave, 'o WMS devolveu o pedido sem itens');
-  if (linhas.some((l) => !l.codigo_erp_produto)) bloquear(m.chave, 'item no WMS sem código do produto; não é possível conferir');
-  const doWms = quantidadesPorProduto(linhas.map((l) => ({ produto: String(l.codigo_erp_produto), quantidade: Number(l.quantidade) })));
-  const dif = diferencasItens(itensEnviados(m), doWms, { esperado: 'enviado', encontrado: 'WMS' });
-  if (dif.length) bloquear(m.chave, `itens no WMS diferentes do enviado (${dif.slice(0, 10).join('; ')})`);
-  return doWms;
-}
-
-export function criarMarcadorPedido(op: OpcoesMarcador): PosProcessador {
+/**
+ * Depois que o LogiTrack aceita um documento: lê de volta e confere (todo documento) e, se for
+ * pedido de venda, marca no Winthor.
+ */
+export function criarPosDocumento(op: OpcoesMarcador): PosProcessador {
   return async (m: Mensagem) => {
-    if (m.entidade !== 'documento_saida' || m.operacao !== 'upsert') return;
+    if (m.operacao !== 'upsert') return;
     const o = origemDoCodigo(m.codigo_erp);
-    // Requisição não tem campo de marcação no Winthor: o controle fica na fila local.
-    if (!o || o.origem !== 'PED') return;
+    if (!o) return;
+    const pedido = o.origem === 'PED';
 
     if (op.cfg.modo === 'simulacao') {
-      op.log.info('marcacao.simulacao', { chave: m.chave, mensagem: 'Simulação: nada é gravado no Winthor.' });
+      op.log.info('conferencia.simulacao', { chave: m.chave, mensagem: 'Simulação: nada é conferido no WMS nem gravado no Winthor.' });
       return;
     }
+
+    // Provas 1 e 2: o WMS aceitou o documento inteiro e tem os mesmos itens.
+    let conferido: DocumentoConferido;
+    try {
+      conferido = await conferirNoWms({ fila: op.fila, transporte: op.transporte, timeoutMs: op.timeoutMs }, m);
+    } catch (e) {
+      if (!(e instanceof DivergenciaWms)) throw e;
+      if (pedido) bloquear(m.chave, e.message);
+      throw new BloqueioPosProcessamento(`Documento diferente no WMS: ${e.message}`, {
+        codigo: 'DOCUMENTO_DIVERGENTE_NO_WMS',
+        mensagem: `${m.chave}: ${e.message}. Conferir no WMS e no Winthor; depois "conector marcacoes --reavaliar ${m.chave}".`,
+      });
+    }
+    op.fila.marcarConferido(m.id);
+    op.fila.resolverPendencia(m.entidade, m.chave, 'DOCUMENTO_DIVERGENTE_NO_WMS');
+    op.log.info('conferencia.ok', { entidade: m.entidade, chave: m.chave, itens: conferido.itens.size, ...(conferido.parcial ? { parcial: true, gravados: m.itens_gravados } : {}) });
+
+    // Nota e requisição não têm campo de marcação no Winthor: o controle fica na fila local.
+    if (!pedido) return;
     if (!op.cfg.movimentos.marcarPedidos) {
       op.log.warn('marcacao.desligada', { chave: m.chave, mensagem: 'movimentos.marcarPedidos = false: pedido aceito pelo WMS e NÃO marcado no Winthor.' });
       return;
     }
-
-    // Prova 1: resposta do envio.
-    if (!STATUS_ACEITE_COMPLETO.has(String(m.status_resposta ?? ''))) {
-      bloquear(m.chave, `resposta do envio "${String(m.status_resposta)}" não garante o documento inteiro no WMS`);
-    }
+    if (conferido.parcial) bloquear(m.chave, 'o WMS só mostra os primeiros 1.000 itens deste pedido; não há certeza de todos');
     const oracle = op.oracle();
     if (!oracle) throw new Error('Oracle indisponível; marcação adiada.');
-    const payload = JSON.parse(m.payload ?? '{}') as { numero_pedido?: number };
-    const numeroPedido = Number(payload.numero_pedido ?? o.numero);
-
-    // Prova 2: o WMS tem o pedido ativo, com os mesmos itens.
-    const doWms = await conferirNoWms(op, m, numeroPedido);
+    const doWms = conferido.itens;
 
     // Prova 3: o Winthor (travado) ainda bate com o WMS; grava na mesma transação.
     let canceladoNoWinthor = false;

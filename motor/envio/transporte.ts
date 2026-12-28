@@ -8,6 +8,9 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { Agent, ProxyAgent, request, type Dispatcher } from 'undici';
+import { VERSAO_CONECTOR } from '../versao.js';
+
+export { VERSAO_CONECTOR };
 
 export interface RequisicaoHttp {
   metodo: 'GET' | 'POST' | 'PATCH';
@@ -40,7 +43,6 @@ export interface Transporte {
   fechar(): Promise<void>;
 }
 
-export const VERSAO_CONECTOR = '0.4.1';
 const USER_AGENT = `conector-logitrack-winthor/${VERSAO_CONECTOR}`;
 
 export class HttpTransporte implements Transporte {

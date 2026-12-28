@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { validarConfig } from '../motor/config.js';
 import { gravarSegredos } from '../motor/cofre.js';
-import { montarConector, type Tarefa } from '../motor/servico.js';
+import { montarConector, type Tarefa } from '../winthor/montagem.js';
 import type { FonteDados } from '../winthor/oracle/fonte.js';
 import { GatewayFalso } from './gateway-falso.js';
 
@@ -60,20 +60,28 @@ test('serviço: Oracle fora do ar na partida não derruba o serviço; envia a fi
   }
 });
 
-test('trava: dois processos não enviam a mesma fila; trava órfã de queda é assumida', async () => {
+test('trava: dois processos não usam a mesma fila; queda do dono solta a trava, mesmo com o número do processo reaproveitado', async () => {
   const { adquirirTrava, ErroTrava } = await import('../motor/trava.js');
-  const { writeFileSync, existsSync } = await import('node:fs');
+  const { existsSync, writeFileSync } = await import('node:fs');
+  const { spawn } = await import('node:child_process');
   const pasta = mkdtempSync(join(tmpdir(), 'trava-'));
   try {
     const fila = join(pasta, 'dados', 'fila.db');
     const liberar = adquirirTrava(fila);
-    writeFileSync(`${fila}.trava`, String(process.ppid)); // simula outro processo vivo
-    assert.throws(() => adquirirTrava(fila), ErroTrava);
-    writeFileSync(`${fila}.trava`, '999999'); // PID inexistente: trava órfã
-    const liberar2 = adquirirTrava(fila);
-    liberar2();
-    assert.equal(existsSync(`${fila}.trava`), false);
+    assert.throws(() => adquirirTrava(fila), (e) => e instanceof ErroTrava && e.pid === process.pid);
     liberar();
+    assert.equal(existsSync(`${fila}.pid`), false);
+
+    // Outro processo segura a trava e é derrubado sem aviso.
+    const modulo = new URL('../motor/trava.js', import.meta.url).href;
+    const outro = spawn(process.execPath, ['--input-type=module', '-e', `import { adquirirTrava } from ${JSON.stringify(modulo)}; adquirirTrava(${JSON.stringify(fila)}); console.log('ok'); setInterval(() => {}, 1000);`], { stdio: ['ignore', 'pipe', 'ignore'] });
+    await new Promise((r) => outro.stdout.once('data', r));
+    assert.throws(() => adquirirTrava(fila), ErroTrava);
+    const saiu = new Promise((r) => outro.once('exit', r));
+    outro.kill('SIGKILL');
+    await saiu;
+    writeFileSync(`${fila}.pid`, String(process.ppid)); // o número agora é de um programa vivo
+    adquirirTrava(fila)();
   } finally {
     rmSync(pasta, { recursive: true, force: true });
   }
@@ -85,9 +93,10 @@ test('erro inesperado no meio do envio não deixa item preso em ENVIANDO', async
   const { loggerSilencioso } = await import('../motor/log.js');
   const fila = new Fila(':memory:');
   fila.enfileirar({ entidade: 'grupo', codigoErp: 'G1', payload: { codigo_erp: 'G1' } });
-  fila.db.exec(`UPDATE mensagem SET payload = '{corrompido' WHERE id = 1`);
   const transporte = { async enviar(): Promise<never> { throw new Error('não deveria chegar aqui'); }, async fechar() {} };
-  await new Despachante({ fila, transporte: transporte as any, log: loggerSilencioso }).processarAteOcioso(2_000);
+  const d = new Despachante({ fila, transporte: transporte as any, log: loggerSilencioso });
+  (d as any).falhaTransitoria = () => { throw new Error('defeito no conector'); };
+  await d.processarAteOcioso(2_000);
   const m = fila.obter(1)!;
   assert.equal(m.estado, 'RETENTATIVA');
   assert.equal(m.erro_codigo, 'ERRO_INTERNO_CONECTOR');

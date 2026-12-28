@@ -4,12 +4,18 @@
  */
 import { readFileSync } from 'node:fs';
 import { dirname, isAbsolute, resolve } from 'node:path';
+import { fusoValido } from './fuso.js';
+
+/** Porta da interface local (a do agente de impressão é a 17890). */
+export const PORTA_API_LOCAL = 17895;
 
 export interface ConfigConector {
   /** Pasta base da instalação; caminhos relativos partem dela. */
   pastaBase: string;
   caminhoArquivo: string;
   ambiente: 'homologacao' | 'producao';
+  /** Fuso da filial (ex.: America/Sao_Paulo). As datas do Winthor são lidas nele, seja qual for o do Windows. */
+  fuso: string;
   /** 'simulacao' grava os payloads em arquivo e não envia nada (fila separada). */
   modo: 'normal' | 'simulacao';
   api: {
@@ -34,7 +40,14 @@ export interface ConfigConector {
     retencaoDias: number;
     dependenciaTimeoutHoras: number;
     retentativaMaxHoras: number;
+    /** Chave que cifra o conteúdo da fila (protegida como os segredos). */
+    arquivoChave: string;
   };
+  /** Cópia diária da fila. */
+  copias: { pasta: string; manter: number };
+  /** Interface usada pelo aplicativo, só neste computador. */
+  apiLocal: { porta: number };
+  cadastros: { intervaloMin: number };
   log: {
     pasta: string;
     nivel: 'debug' | 'info' | 'warn' | 'error';
@@ -55,6 +68,8 @@ export interface ConfigConector {
     intervaloPedidosSeg: number;
     intervaloSituacaoSeg: number;
     intervaloNfSeg: number;
+    /** Nota nova só é enviada depois de vir igual em duas leituras com este intervalo entre elas. */
+    estabilidadeNfSeg: number;
     /** NF de entrada: lê as que entraram nos últimos N dias (cobre lançamento retroativo). */
     janelaNfDias: number;
     /** NF de entrada: acompanha cancelamento por N dias depois do envio. */
@@ -79,7 +94,8 @@ export function carregarConfig(caminho: string): ConfigConector {
   const caminhoAbs = resolve(caminho);
   let bruto: Json;
   try {
-    bruto = JSON.parse(readFileSync(caminhoAbs, 'utf8')) as Json;
+    // O Bloco de Notas pode gravar uma marca invisível (BOM) no começo do arquivo.
+    bruto = JSON.parse(readFileSync(caminhoAbs, 'utf8').replace(/^\uFEFF/, '')) as Json;
   } catch (e) {
     throw new ErroConfig([`Não foi possível ler ${caminhoAbs}: ${(e as Error).message}`]);
   }
@@ -97,6 +113,9 @@ export function validarConfig(bruto: Json, pastaBase: string, caminhoArquivo = '
   const seg = obj(bruto.segredos);
   const sim = obj(bruto.simulacao);
   const mov = obj(bruto.movimentos);
+  const cop = obj(bruto.copias);
+  const loc = obj(bruto.apiLocal);
+  const cad = obj(bruto.cadastros);
 
   const texto = (v: unknown, nome: string, padrao?: string): string => {
     if (typeof v === 'string' && v.trim() !== '') return v.trim();
@@ -122,6 +141,9 @@ export function validarConfig(bruto: Json, pastaBase: string, caminhoArquivo = '
   const modo = texto(bruto.modo, 'modo', 'normal');
   if (modo !== 'normal' && modo !== 'simulacao') problemas.push('"modo" deve ser "normal" ou "simulacao".');
 
+  const fuso = texto(bruto.fuso, 'fuso', 'America/Sao_Paulo');
+  if (!fusoValido(fuso)) problemas.push('"fuso" deve ser um fuso conhecido (ex.: "America/Sao_Paulo", "America/Manaus").');
+
   const urlBase = texto(api.urlBase, 'api.urlBase').replace(/\/+$/, '');
   if (urlBase && !/^https:\/\//i.test(urlBase) && !/^http:\/\/(127\.0\.0\.1|localhost)(:\d+)?/i.test(urlBase)) {
     problemas.push('"api.urlBase" deve usar HTTPS.');
@@ -140,6 +162,7 @@ export function validarConfig(bruto: Json, pastaBase: string, caminhoArquivo = '
     caminhoArquivo,
     ambiente: ambiente as ConfigConector['ambiente'],
     modo: modo as ConfigConector['modo'],
+    fuso,
     api: {
       urlBase,
       timeoutMs: numero(api.timeoutMs, 'api.timeoutMs', 35_000, 5_000, 120_000),
@@ -161,7 +184,11 @@ export function validarConfig(bruto: Json, pastaBase: string, caminhoArquivo = '
       retencaoDias: numero(fila.retencaoDias, 'fila.retencaoDias', 30, 1, 365),
       dependenciaTimeoutHoras: numero(fila.dependenciaTimeoutHoras, 'fila.dependenciaTimeoutHoras', 2, 0.1, 72),
       retentativaMaxHoras: numero(fila.retentativaMaxHoras, 'fila.retentativaMaxHoras', 24, 1, 168),
+      arquivoChave: caminhoRel(fila.arquivoChave, 'fila.arquivoChave', 'config/fila.chave.dat'),
     },
+    copias: { pasta: caminhoRel(cop.pasta, 'copias.pasta', 'copias'), manter: numero(cop.manter, 'copias.manter', 7, 1, 60) },
+    apiLocal: { porta: numero(loc.porta, 'apiLocal.porta', PORTA_API_LOCAL, 1024, 65535) },
+    cadastros: { intervaloMin: numero(cad.intervaloMin, 'cadastros.intervaloMin', 15, 5, 1440) },
     log: {
       pasta: caminhoRel(log.pasta, 'log.pasta', 'logs'),
       nivel: nivel as ConfigConector['log']['nivel'],
@@ -179,6 +206,7 @@ export function validarConfig(bruto: Json, pastaBase: string, caminhoArquivo = '
       intervaloPedidosSeg: numero(mov.intervaloPedidosSeg, 'movimentos.intervaloPedidosSeg', 60, 15, 3600),
       intervaloSituacaoSeg: numero(mov.intervaloSituacaoSeg, 'movimentos.intervaloSituacaoSeg', 120, 30, 3600),
       intervaloNfSeg: numero(mov.intervaloNfSeg, 'movimentos.intervaloNfSeg', 120, 30, 3600),
+      estabilidadeNfSeg: numero(mov.estabilidadeNfSeg, 'movimentos.estabilidadeNfSeg', 120, 0, 3600),
       janelaNfDias: numero(mov.janelaNfDias, 'movimentos.janelaNfDias', 7, 1, 60),
       acompanhamentoNfDias: numero(mov.acompanhamentoNfDias, 'movimentos.acompanhamentoNfDias', 30, 1, 180),
     },
