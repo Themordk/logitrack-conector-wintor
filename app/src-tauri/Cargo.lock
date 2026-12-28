@@ -547,6 +547,7 @@ dependencies = [
  "tauri-plugin-notification",
  "tauri-plugin-single-instance",
  "ureq",
+ "windows-sys 0.61.2",
  "winreg 0.52.0",
  "zip",
 ]
