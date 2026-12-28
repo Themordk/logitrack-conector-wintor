@@ -51,9 +51,12 @@ function novaContagem(): ContagemEntidade {
   return { lidos: 0, novos: 0, atualizados: 0, semMudanca: 0, comAviso: 0 };
 }
 
+let ultimoCiclo = 0;
+
 export async function lerCadastros(ctx: ContextoLeitura): Promise<RelatorioCadastros> {
   const inicio = Date.now();
-  const ciclo = (ctx.relogio ?? Date.now)();
+  // Sempre maior que o anterior: duas leituras no mesmo milissegundo não podem se confundir.
+  const ciclo = ultimoCiclo = Math.max((ctx.relogio ?? Date.now)(), ultimoCiclo + 1);
   const s = ctx.cfg.oracle.schema;
   const rel: RelatorioCadastros = {};
 

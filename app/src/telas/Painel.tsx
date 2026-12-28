@@ -1,18 +1,19 @@
 import { useEffect, useState } from 'react';
 import { Loader2 } from 'lucide-react';
 import type { AvisoDados } from '@/components/Aviso';
-import { Cabecalho, Rodape } from '@/components/Cabecalho';
+import { Rodape } from '@/components/Cabecalho';
 import { SectionCard, StatusPill, type Tone } from '@/components/ds';
 import { Button } from '@/components/ui/button';
 import { conector } from '@/lib/conector';
-import { duracao, horaOuData, intervalo, juntarPendencias, numero, situacaoRotina, type LinhaPendencia } from '@/lib/formato';
-import type { StatusConector, StatusGeral } from '@/lib/tipos';
+import { duracao, horaOuData, lenta, quando, nomeRegistro, numero, QUEM_RESOLVE, situacaoRotina } from '@/lib/formato';
+import type { GrupoPendencias, ItemPendente, StatusConector, StatusGeral } from '@/lib/tipos';
 
 /** Responde em poucos segundos: está funcionando? o que já foi? o que precisa de mim? */
-export function Painel({ status, avisar, aoAtualizar, aoConfigurar }: { status: StatusGeral; avisar: (a: AvisoDados) => void; aoAtualizar: () => void; aoConfigurar: () => void }) {
+export function Painel({ status, avisar, aoAtualizar, aoVerPendencias, aoAbrir }: {
+  status: StatusGeral; avisar: (a: AvisoDados) => void; aoAtualizar: () => void; aoVerPendencias: () => void; aoAbrir: (i: { entidade: string; chave: string }) => void;
+}) {
   const c = status.conector!;
   const [lendo, setLendo] = useState<string | null>(null);
-  const [exportando, setExportando] = useState(false);
   const paraOlhar = (c.fila?.pendencias ?? 0) + (c.fila?.emQuarentena ?? 0);
   const linhas = usePendencias(paraOlhar);
 
@@ -27,21 +28,8 @@ export function Painel({ status, avisar, aoAtualizar, aoConfigurar }: { status: 
     }
   }
 
-  async function exportar() {
-    setExportando(true);
-    try {
-      const r = await conector.exportarDiagnostico();
-      avisar(r.ok
-        ? { tom: 'success', texto: `Pacote salvo em ${r.arquivo}. Ele não leva senha, chave nem dados de clientes.` }
-        : { tom: 'danger', texto: r.mensagem ?? 'Não foi possível gerar o pacote de suporte.' });
-    } finally {
-      setExportando(false);
-    }
-  }
-
   return (
-    <div className="flex h-full flex-col">
-      <Cabecalho status={status} acoes={<Button size="sm" variant="outline" onClick={aoConfigurar}>Configurações</Button>} />
+    <>
       <main className="flex-1 space-y-6 overflow-auto px-6 py-6">
         <div className="grid grid-cols-2 gap-4">
           <Ligacao nome="Winthor" {...situacaoOracle(c)} />
@@ -55,33 +43,34 @@ export function Painel({ status, avisar, aoAtualizar, aoConfigurar }: { status: 
           <Numero rotulo="Precisam de atenção" valor={paraOlhar} tom={paraOlhar > 0 ? 'warning' : undefined} />
         </dl>
 
-        <SectionCard title="Precisam de atenção" flush>
+        <SectionCard title="Precisam de atenção" flush actions={paraOlhar > 0 && <Button size="sm" variant="outline" onClick={aoVerPendencias}>Ver todas</Button>}>
           {paraOlhar === 0 ? (
             <p className="px-4 py-3 text-body-sm text-muted-foreground">Nenhuma pendência. Quando um documento não puder seguir, ele aparece aqui com o motivo.</p>
           ) : (
             <ul className="divide-y divide-border">
               {linhas.map((l) => (
-                <li key={l.id} className="px-4 py-3">
+                <li key={`${l.codigo}${l.chave}`} className="px-4 py-3">
                   <div className="flex items-baseline justify-between gap-4">
-                    <p className="text-body font-medium text-foreground">{l.documento}</p>
-                    <p className="shrink-0 text-caption text-muted-foreground">desde {horaOuData(l.desde)}</p>
+                    {l.entidade.startsWith('documento_')
+                      ? <button type="button" className="text-body font-medium text-primary underline-offset-4 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring" onClick={() => aoAbrir(l)}>{nomeRegistro(l.chave, l.numero)}</button>
+                      : <p className="text-body font-medium text-foreground">{nomeRegistro(l.chave, l.numero)}</p>}
+                    <p className="shrink-0 text-caption tabular-nums text-muted-foreground">desde {horaOuData(l.desde)}</p>
                   </div>
-                  <p className="selecionavel mt-1 text-body-sm text-muted-foreground">{l.motivo}</p>
-                  <p className="mt-1 text-caption text-foreground">Quem resolve: {l.quem}</p>
+                  <p className="mt-0.5 text-body-sm text-muted-foreground">{l.titulo} · {QUEM_RESOLVE[l.quem] ?? l.quem}</p>
                 </li>
               ))}
             </ul>
           )}
         </SectionCard>
 
-        <SectionCard title="Leituras do Winthor" flush>
+        <SectionCard title="Rotinas" flush>
           <table className="w-full text-body-sm">
             <thead>
               <tr className="border-b border-border text-left text-caption text-muted-foreground">
-                <th className="px-4 py-2 font-medium">Leitura</th>
+                <th className="px-4 py-2 font-medium">Rotina</th>
                 <th className="px-4 py-2 font-medium">Situação</th>
                 <th className="px-4 py-2 font-medium">Última</th>
-                <th className="px-4 py-2 font-medium">A cada</th>
+                <th className="px-4 py-2 font-medium">Quando</th>
                 <th className="px-4 py-2"><span className="sr-only">Ação</span></th>
               </tr>
             </thead>
@@ -92,15 +81,16 @@ export function Painel({ status, avisar, aoAtualizar, aoConfigurar }: { status: 
                   <tr key={r.nome}>
                     <td className="px-4 py-2 text-foreground">
                       {r.titulo}
+                      {!r.horario && lenta(r.ultimaDuracaoMs, r.intervaloMs) && <p className="mt-0.5 max-w-md text-caption text-warning">A leitura leva mais da metade do intervalo. Aumente em Configurações.</p>}
                       {r.erro && <p className="selecionavel mt-0.5 max-w-md text-caption text-danger">{r.erro}</p>}
                     </td>
                     <td className="px-4 py-2"><StatusPill tone={s.tom}>{s.rotulo}</StatusPill></td>
                     <td className="px-4 py-2 tabular-nums text-muted-foreground">{horaOuData(r.ultimaEm)}{r.ultimaDuracaoMs !== null && ` · ${duracao(r.ultimaDuracaoMs)}`}</td>
-                    <td className="px-4 py-2 tabular-nums text-muted-foreground">{intervalo(r.intervaloMs)}</td>
+                    <td className="px-4 py-2 tabular-nums text-muted-foreground">{quando(r)}</td>
                     <td className="px-4 py-2 text-right">
-                      <Button size="sm" variant="outline" onClick={() => lerAgora(r.nome)} disabled={lendo !== null || r.rodando || !c.oracle?.conectado} aria-label={`Ler agora: ${r.titulo}`}>
+                      <Button size="sm" variant="outline" onClick={() => lerAgora(r.nome)} disabled={lendo !== null || r.rodando || !c.oracle?.conectado} aria-label={`${r.horario ? 'Rodar' : 'Ler'} agora: ${r.titulo}`}>
                         {lendo === r.nome && <Loader2 className="animate-spin" aria-hidden="true" />}
-                        Ler agora
+                        {r.horario ? 'Rodar agora' : 'Ler agora'}
                       </Button>
                     </td>
                   </tr>
@@ -116,26 +106,25 @@ export function Painel({ status, avisar, aoAtualizar, aoConfigurar }: { status: 
         )}
         {c.mensagem && <p className="text-body-sm text-warning">{c.mensagem}</p>}
       </main>
-      <Rodape status={status}>
-        <Button size="sm" variant="outline" onClick={() => conector.abrirLogs()}>Abrir logs</Button>
-        <Button size="sm" variant="outline" onClick={exportar} disabled={exportando}>
-          {exportando && <Loader2 className="animate-spin" aria-hidden="true" />}
-          Gerar pacote de suporte
-        </Button>
-      </Rodape>
-    </div>
+      <Rodape status={status} />
+    </>
   );
 }
 
-function usePendencias(total: number): LinhaPendencia[] {
-  const [linhas, setLinhas] = useState<LinhaPendencia[]>([]);
+type LinhaPainel = ItemPendente & Pick<GrupoPendencias, 'titulo' | 'quem'>;
+
+/** Documentos primeiro; a lista inteira fica na tela Pendências. */
+function usePendencias(total: number): LinhaPainel[] {
+  const [linhas, setLinhas] = useState<LinhaPainel[]>([]);
   useEffect(() => {
     if (total === 0) {
       setLinhas([]);
       return;
     }
     let vivo = true;
-    void conector.pendencias().then((r) => { if (vivo && r.ok) setLinhas(juntarPendencias(r.pendencias ?? [], r.quarentena ?? [])); }).catch(() => undefined);
+    void conector.pendencias().then((r) => {
+      if (vivo && r.ok) setLinhas((r.grupos ?? []).flatMap((g) => g.itens.map((i) => ({ ...i, titulo: g.titulo, quem: g.quem }))).slice(0, 3));
+    }).catch(() => undefined);
     return () => { vivo = false; };
   }, [total]);
   return linhas;

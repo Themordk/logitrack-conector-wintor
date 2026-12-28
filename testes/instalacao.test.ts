@@ -316,13 +316,32 @@ test('serviço: sobe sem configuração, começa sozinho quando ela aparece, e a
     await ate(() => /chave de API/.test(String(h.status().mensagem)));
     gravarSegredos(join(pasta, 'config', 'segredos.dat'), { oracleSenha: 's', apiKey: gw.apiKey }, { plataforma: 'linux' });
     await ate(() => h.status().fase === 'rodando');
-    await ate(() => h.conector()!.rotinas().every((x) => x.ultimaOkEm !== null));
+    await ate(() => h.conector()!.rotinas().every((x) => x.horario || x.ultimaOkEm !== null));
 
     r = await pedir(h.porta, 'GET', '/v1/status', { token });
     assert.equal(r.corpo.oracle.conectado, true);
-    assert.deepEqual(r.corpo.rotinas.map((x: any) => x.nome), ['cadastros', 'pedidos', 'situacao-pedidos', 'nf-entrada']);
+    assert.deepEqual(r.corpo.rotinas.map((x: any) => x.nome), ['cadastros', 'pedidos', 'situacao-pedidos', 'nf-entrada', 'nota-saida', 'conciliacao']);
+    assert.equal(r.corpo.rotinas.at(-1).horario, '03:00');
     assert.ok(r.corpo.ultimaCopiaEm, 'a primeira cópia da fila é feita na partida');
     assert.ok(!JSON.stringify(r.corpo).includes(gw.apiKey));
+
+    // Telas Documentos e Pendências: com o código comum, e sem aceitar qualquer coisa
+    const docs = await pedir(h.porta, 'GET', '/v1/documentos?busca=%25&grupo=nada&limite=9', { token });
+    assert.deepEqual([docs.status, docs.corpo.documentos, docs.corpo.total], [200, [], 0]);
+    assert.equal((await pedir(h.porta, 'GET', '/v1/documentos/detalhe?entidade=documento_saida&chave=X', { token })).status, 404);
+    h.conector()!.fila.registrarPendencia({ entidade: 'documento_saida', chave: 'WTH-PED-7', codigo: 'PEDIDO_FATURADO_FORA_DO_WMS', mensagem: 'm' });
+    r = await pedir(h.porta, 'GET', '/v1/documentos/detalhe?entidade=documento_saida&chave=WTH-PED-7', { token });
+    assert.deepEqual([r.corpo.documento.situacao.grupo, r.corpo.pendencias[0].acao], ['atencao', 'resolver']);
+    assert.equal((await pedir(h.porta, 'POST', '/v1/pendencias/tentar', { token, corpo: '{}' })).corpo.codigo, 'FILTRO_VAZIO');
+    const resolver = (motivo: string, codigo = 'PEDIDO_FATURADO_FORA_DO_WMS') => pedir(h.porta, 'POST', '/v1/pendencias/resolver', { token, corpo: JSON.stringify({ entidade: 'documento_saida', chave: 'WTH-PED-7', codigo, motivo, usuario: 'ana' }) });
+    assert.equal((await resolver('')).corpo.codigo, 'MOTIVO_VAZIO');
+    assert.equal((await resolver('conferido', 'PRODUTO_INATIVO')).corpo.codigo, 'NAO_SE_APLICA');
+    assert.equal((await resolver('conferido')).status, 200);
+    assert.equal((await pedir(h.porta, 'GET', '/v1/pendencias', { token })).corpo.total, 0);
+
+    r = await pedir(h.porta, 'GET', '/v1/conciliacao', { token });
+    assert.deepEqual([r.status, r.corpo.tipos, r.corpo.horario, r.corpo.documentos, r.corpo.grupos], [200, ['documentos'], '03:00', null, []]);
+    assert.match((await pedir(h.porta, 'GET', '/v1/conciliacao/planilha', { token })).corpo.nome, /^conciliacao-\d{4}-\d\d-\d\d-\d{4}\.csv$/);
 
     // Pausar é de administrador e sobrevive ao reinício
     assert.equal((await pedir(h.porta, 'POST', '/v1/rotinas/pausar', { token, corpo: '{"rotina":"pedidos"}' })).status, 403);

@@ -84,6 +84,16 @@ pub fn get(rota: &str, timeout: Duration) -> Result<Value, String> {
     ler(cliente_http(timeout).get(&url(rota)).set("X-LT-Token", &t).call())
 }
 
+/// Consulta com filtros; o ureq cuida dos caracteres especiais.
+pub fn get_com(rota: &str, filtros: &[(&str, String)], timeout: Duration) -> Result<Value, String> {
+    let t = token()?;
+    let mut r = cliente_http(timeout).get(&url(rota)).set("X-LT-Token", &t);
+    for (nome, valor) in filtros.iter().filter(|(_, v)| !v.is_empty()) {
+        r = r.query(nome, valor);
+    }
+    ler(r.call())
+}
+
 pub fn post(rota: &str, corpo: Value, timeout: Duration) -> Result<Value, String> {
     let t = token()?;
     ler(cliente_http(timeout).post(&url(rota)).set("X-LT-Token", &t).send_json(corpo))

@@ -1,4 +1,4 @@
-# Guia de instalação do Conector Winthor (0.6, teste)
+# Guia de instalação do Conector Winthor (0.7, em desenvolvimento)
 
 Para quem está implantando. A configuração é feita no próprio aplicativo.
 
@@ -22,8 +22,10 @@ Abra o aplicativo. No primeiro uso, ele mostra o assistente de configuração. S
 O responsável pelo banco aplica, nesta ordem:
 
 1. `01_precheck_colunas.sql`: só leitura. O passo 1 precisa voltar **zero linhas**.
-2. `02_views_wms_clt.sql`: cria as 11 views `WMS_CLT_*`. Não altera tabelas.
+2. `02_views_wms_clt.sql`: cria as 15 views `WMS_CLT_*`. Não altera tabelas.
 3. `04_usuario_conector.sql`: cria o usuário do conector. **Troque a senha** marcada no script.
+
+Atualizando de uma versão anterior? Aplique de novo o `02` e só o passo 4 do `04`, porque o usuário já existe. A tela **Suporte** avisa quando as views estão em versão antiga.
 
 Os scripts `03` e `05` são conferências, só de leitura, para validar os dados com o cliente.
 
@@ -36,6 +38,36 @@ Os scripts `03` e `05` são conferências, só de leitura, para validar os dados
 5. **Conferir e salvar:** o Windows pede permissão de administrador, e o conector começa a rodar.
 
 Para mudar depois, use o botão **Configurações** no painel.
+
+## Horário de trabalho
+
+Em **Configurações › O que enviar**, marque **Ler menos fora do horário de trabalho** para escolher o começo, o fim e o intervalo usado fora dele. O horário segue o fuso da filial. Os botões de ler agora continuam funcionando a qualquer hora.
+
+## Suporte
+
+A tela **Suporte** faz o diagnóstico, gera o pacote para o suporte (sem senha, chave ou dados de clientes) e mostra as últimas ações, com quem fez e o que mudou.
+
+## Nota fiscal de saída
+
+Quando o pedido é faturado, o conector registra no WMS a nota autorizada: número, série, chave, volumes e peso. Ela aparece na linha do tempo do pedido, na tela Documentos.
+
+Nota cancelada no Winthor:
+
+- **Pedido também cancelado:** o WMS recebe o cancelamento da nota, cancela o pedido e desfaz a separação.
+- **Pedido faturado de novo:** o WMS recebe a nota nova e depois o cancelamento da antiga. O pedido continua.
+- **Pedido ainda aberto, sem nota nova:** o conector segura o cancelamento e abre uma pendência para o supervisor segurar a expedição.
+
+Confirme com o consultor do Winthor os campos `SITUACAONFE`, `AMBIENTENFE` e `NUMVOLUME`, usados na view `WMS_CLT_NFSAIDA`.
+
+## Conciliação diária
+
+Todos os dias, no horário escolhido em Configurações (padrão 03:00), o conector compara os documentos dos últimos dias nos dois sistemas e mostra na tela **Conciliação** o que falta no WMS, o que só vale no WMS e o que tem itens diferentes. O botão **Comparar agora** faz o mesmo na hora, e **Salvar planilha** gera um arquivo que o Excel abre. A comparação só lê: quem acerta é uma pessoa.
+
+- Documento na fila, em Pendências ou liberado há pouco aparece como “ainda a caminho”, e não como diferença.
+- Pedido faturado com menos do que foi ao WMS é tratado como corte, e não como diferença.
+- Se o computador estava desligado no horário, a comparação roda quando ele voltar, no mesmo dia.
+- Toda diferença é lida duas vezes antes de aparecer. Produto que girou durante a comparação não entra na lista.
+- **Estoque:** vem desligado. Ligue depois da contagem inicial no WMS. Antes, confirme com o consultor do Winthor se o saldo do depósito é o estoque gerencial (`QTESTGER`), usado na view `WMS_CLT_ESTOQUE`.
 
 ## Views incompletas
 

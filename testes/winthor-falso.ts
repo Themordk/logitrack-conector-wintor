@@ -1,8 +1,9 @@
 /** Winthor falso: as views WMS_CLT_* e a marcação do pedido, em memória. */
-import { VIEWS } from '../winthor/oracle/views.js';
+import { chaveNfe } from './gateway-falso.js';
+import { VERSAO_VIEWS, VIEWS } from '../winthor/oracle/views.js';
 import type { EstadoPedidoWinthor, FonteDados, Linha, ResultadoMarcacao } from '../winthor/oracle/fonte.js';
 
-export interface ItemW { codprod: number; qt: number; pvenda?: number }
+export interface ItemW { seq?: number; codprod: number; qt: number; pvenda?: number }
 export interface PedidoW {
   origem: 'PED' | 'REQ';
   numero: number;
@@ -32,6 +33,12 @@ export class WinthorFalso implements FonteDados {
   pedidos = new Map<string, PedidoW>();
   nfs = new Map<number, NfW>();
   ocupado = false;
+  /** Views de antes da versão 1.3: nota sem o resumo dos itens. */
+  semAssinatura = false;
+  versaoDasViews: string | null = VERSAO_VIEWS;
+  notasSaida = new Map<number, { numped: number; numero: number; situacao: string; saida?: Date; cancelada?: Date | null; volumes?: number | null; chave?: string | null }>();
+  /** codprod -> saldo. */
+  estoque = new Map<number, number>();
   marcacoes: { numped: number; resultado: string }[] = [];
   consultas: string[] = [];
 
@@ -54,7 +61,7 @@ export class WinthorFalso implements FonteDados {
 
   private itensLinhas(p: PedidoW): Linha[] {
     return p.itens.map((i, k) => ({
-      ORIGEM: p.origem, NUMERO: p.numero, SEQ: k + 1, CODPROD: i.codprod, PRODUTO_CODIGO_ERP: `WTH-PROD-${i.codprod}`,
+      ORIGEM: p.origem, NUMERO: p.numero, SEQ: i.seq ?? k + 1, CODPROD: i.codprod, PRODUTO_CODIGO_ERP: `WTH-PROD-${i.codprod}`,
       QUANTIDADE: i.qt, VALOR_UNITARIO: i.pvenda ?? 1, VALOR_TOTAL: i.qt * (i.pvenda ?? 1),
     }));
   }
@@ -67,6 +74,7 @@ export class WinthorFalso implements FonteDados {
     if (/all_tab_columns/.test(sql)) return colunasDasViews() as T[];
     const view = /FROM\s+\w+\.(WMS_CLT_\w+)/i.exec(sql)?.[1]?.toUpperCase() ?? '';
     this.consultas.push(view);
+    if (view === 'WMS_CLT_VERSAO') return (this.versaoDasViews ? [{ VERSAO: this.versaoDasViews, FILIAL: '1' }] : []) as unknown as T[];
     const todos = [...this.pedidos.values()];
     if (view === 'WMS_CLT_PEDIDOS') {
       const origens = Object.entries(b).filter(([k]) => /^o\d+$/.test(k)).map(([, v]) => v);
@@ -75,6 +83,12 @@ export class WinthorFalso implements FonteDados {
         .filter((p) => !('n0' in b) || this.numeros(b).includes(p.numero))
         .filter((p) => (p.origem === 'PED' ? ['L', 'M'].includes(p.posicao) && p.localizacao === null && !p.dtcancel : p.posicao === 'L'))
         .map((p) => this.cab(p)) as T[];
+    }
+    if (view === 'WMS_CLT_PEDIDOS_TODOS') {
+      const posicoes = /POSICAO IN \('L', 'M'\)/.test(sql) ? ['L', 'M'] : ['L', 'M', 'F'];
+      const noPeriodo = (p: PedidoW) => ('desde' in b ? p.data.getTime() >= new Date(`${String(b.desde)}T00:00:00`).getTime() : this.numeros(b).includes(p.numero));
+      return todos.filter((p) => p.origem === b.origem && noPeriodo(p) && !p.dtcancel && posicoes.includes(p.posicao))
+        .map((p) => ({ ...this.cab(p), LOCALIZACAOPEDIDO: p.localizacao })) as unknown as T[];
     }
     if (view === 'WMS_CLT_PEDIDOS_ITEM') {
       const ns = this.numeros(b);
@@ -88,16 +102,31 @@ export class WinthorFalso implements FonteDados {
         QTD_ITENS: p.itens.length, ASSINATURA_ITENS: p.itens.map((i) => `${i.codprod}|${i.qt}`).sort().join(','),
       })) as unknown as T[];
     }
+    if (view === 'WMS_CLT_NFSAIDA') {
+      const ns = this.numeros(b);
+      const limite = (dias: number) => Date.now() - (dias + 1) * 86_400_000;
+      return [...this.notasSaida].map(([n, x]) => ({ n, ...x, saida: (x.saida ??= new Date(new Date().setHours(0, 0, 0, 0))) }))
+        .filter((x) => (ns.length ? ns.includes(x.numped) && (!/= 'AUTORIZADA'/.test(sql) || x.situacao === 'AUTORIZADA')
+          : x.situacao !== 'AGUARDANDO' && x.saida.getTime() >= limite(Number(b.antigas)) && (x.saida.getTime() >= limite(Number(b.novas)) || x.situacao === 'CANCELADA')))
+        .map((x) => ({
+          CODIGO_ERP: `WTH-NFS-${x.n}`, NUMTRANSVENDA: x.n, PEDIDO_CODIGO_ERP: `WTH-PED-${x.numped}`, NUMERO_PEDIDO: x.numped, NUMERO_NOTA: x.numero, SERIE: 'A1', SITUACAO: x.situacao,
+          CHAVE_NFE: x.chave === undefined ? chaveNfe(x.numero) : x.chave, DATA_SAIDA: x.saida, DATA_CANCELAMENTO: x.cancelada ?? null, PROTOCOLO: '123260000000001', AMBIENTE: '1',
+          VALOR_TOTAL: 150.5, VALOR_FRETE: 0, QTD_VOLUMES: x.volumes ?? null, PESO_BRUTO: 12.3456,
+        })) as unknown as T[];
+    }
+    if (view === 'WMS_CLT_ESTOQUE') return [...this.estoque].filter(([c, q]) => q !== 0 && (!('n0' in b) || this.numeros(b).includes(c))).map(([c, q]) => ({ PRODUTO_CODIGO_ERP: `WTH-PROD-${c}`, DESCRICAO: `PRODUTO ${c}`, QUANTIDADE: q })) as unknown as T[];
     const cabNf = (n: NfW): Linha => ({
       CODIGO_ERP: `WTH-NFE-${n.numtransent}`, NUMTRANSENT: n.numtransent, NUMERO_NOTA: n.numnota, SERIE: n.serie ?? '1',
       CHAVE_NFE: '1'.repeat(44), DATA_EMISSAO: new Date('2027-02-09T00:00:00Z'), DATA_ENTRADA: new Date('2027-02-10T00:00:00Z'),
       CODOPER: n.codoper, TIPO_ENTRADA_CODIGO_ERP: `WTH-TE-${n.codoper}`, PARCEIRO_CODIGO_ERP: `WTH-FORN-${n.codfornec}`,
       VALOR_TOTAL_PRODUTOS: n.itens.reduce((s, i) => s + i.qt, 0), VALOR_TOTAL_NOTA: 10, QTD_ITENS: n.itens.length, QTD_CODOPER: n.qtdCodoper ?? 1, CANCELADA: n.cancelada ? 1 : 0,
+      ...(this.semAssinatura ? {} : { ASSINATURA_ITENS: n.itens.reduce((s, i) => s + i.codprod * 1009 + i.qt * 7 + (i.pvenda ?? 0) * 3, 0) }),
     });
     if (view === 'WMS_CLT_NFENT') {
-      if ('corte' in b) return [...this.nfs.values()].map(cabNf) as T[];
+      const validas = [...this.nfs.values()].filter((n) => !/CANCELADA = 0/.test(sql) || !n.cancelada);
+      if ('corte' in b) return validas.map(cabNf) as T[];
       const ns = this.numeros(b);
-      return [...this.nfs.values()].filter((n) => ns.includes(n.numtransent)).map(cabNf) as T[];
+      return validas.filter((n) => ns.includes(n.numtransent)).map(cabNf) as T[];
     }
     if (view === 'WMS_CLT_NFENT_ITEM') {
       const ns = this.numeros(b);

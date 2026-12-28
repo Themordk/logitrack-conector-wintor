@@ -59,7 +59,79 @@ pub async fn obter_status(app: AppHandle) -> Value {
 
 #[tauri::command]
 pub async fn obter_pendencias() -> Value {
-    em_segundo_plano(|| acao(servico::get("/v1/pendencias?limite=100", Duration::from_secs(10)))).await
+    em_segundo_plano(|| acao(servico::get("/v1/pendencias?limite=50", Duration::from_secs(10)))).await
+}
+
+#[tauri::command]
+pub async fn listar_documentos(busca: String, tipo: String, grupo: String, limite: u32) -> Value {
+    let filtros = [("busca", busca), ("tipo", tipo), ("grupo", grupo), ("limite", limite.to_string())];
+    em_segundo_plano(move || acao(servico::get_com("/v1/documentos", &filtros, Duration::from_secs(15)))).await
+}
+
+#[tauri::command]
+pub async fn detalhar_documento(entidade: String, chave: String) -> Value {
+    let filtros = [("entidade", entidade), ("chave", chave)];
+    em_segundo_plano(move || acao(servico::get_com("/v1/documentos/detalhe", &filtros, Duration::from_secs(15)))).await
+}
+
+/// Quem está usando o Windows, para o registro das ações feitas à mão.
+fn usuario() -> String {
+    std::env::var("USERNAME").or_else(|_| std::env::var("USER")).unwrap_or_else(|_| String::from("não informado"))
+}
+
+/// Acrescenta quem pediu ao que veio da janela.
+fn com_usuario(mut corpo: Value) -> Value {
+    if let Some(m) = corpo.as_object_mut() {
+        m.insert("usuario".into(), json!(usuario()));
+    }
+    corpo
+}
+
+#[tauri::command]
+pub async fn tentar_de_novo(alvo: Value) -> Value {
+    em_segundo_plano(move || acao(servico::post("/v1/pendencias/tentar", com_usuario(alvo), Duration::from_secs(15)))).await
+}
+
+#[tauri::command]
+pub async fn resolver_pendencia(alvo: Value) -> Value {
+    em_segundo_plano(move || acao(servico::post("/v1/pendencias/resolver", com_usuario(alvo), Duration::from_secs(15)))).await
+}
+
+#[tauri::command]
+pub async fn obter_conciliacao() -> Value {
+    em_segundo_plano(|| acao(servico::get("/v1/conciliacao?limite=200", Duration::from_secs(15)))).await
+}
+
+/// Diferenças da conciliação, em Documentos, num arquivo que o Excel abre direto.
+#[tauri::command]
+pub async fn salvar_planilha_conciliacao(app: AppHandle) -> Value {
+    let base = pasta_de_material(&app);
+    em_segundo_plano(move || {
+        let r = acao(servico::get("/v1/conciliacao/planilha", Duration::from_secs(30)));
+        let (Some(nome), Some(conteudo)) = (r["nome"].as_str(), r["conteudo"].as_str()) else {
+            return r;
+        };
+        match gravar_arquivos(&base, &[(nome.to_string(), conteudo.to_string())]) {
+            Ok(pasta) => {
+                let arquivo = pasta.join(nome);
+                sistema::abrir_no_explorer(&arquivo, true);
+                json!({ "ok": true, "arquivo": arquivo.display().to_string() })
+            }
+            Err(e) => json!({ "ok": false, "codigo": "FALHA_AO_GRAVAR", "mensagem": format!("Não foi possível gravar a planilha: {e}") }),
+        }
+    })
+    .await
+}
+
+/// Abre conexões novas com o banco e com o WMS: pode levar mais de um minuto.
+#[tauri::command]
+pub async fn fazer_diagnostico() -> Value {
+    em_segundo_plano(|| acao(servico::post("/v1/diagnostico", json!({}), Duration::from_secs(170)))).await
+}
+
+#[tauri::command]
+pub async fn listar_acoes() -> Value {
+    em_segundo_plano(|| acao(servico::get("/v1/acoes?limite=30", Duration::from_secs(10)))).await
 }
 
 #[tauri::command]
@@ -172,11 +244,7 @@ pub async fn liberar_instant_client(pasta: String) -> Value {
 /// Relatório das views e scripts do banco, em Documentos, para mandar à TI.
 #[tauri::command]
 pub async fn salvar_material_ti(app: AppHandle, relatorio: Option<String>, esquema: String, filial: String) -> Value {
-    let base = app
-        .path()
-        .document_dir()
-        .or_else(|_| app.path().desktop_dir())
-        .unwrap_or_else(|_| std::env::temp_dir());
+    let base = pasta_de_material(&app);
     em_segundo_plano(move || {
         let mut arquivos: Vec<(String, String)> = Vec::new();
         if let Some(r) = relatorio {
@@ -196,7 +264,7 @@ pub async fn salvar_material_ti(app: AppHandle, relatorio: Option<String>, esque
         if arquivos.is_empty() {
             return r;
         }
-        match gravar_arquivos(&base.join("CORE LogiTrack - Conector Winthor"), &arquivos) {
+        match gravar_arquivos(&base, &arquivos) {
             Ok(pasta) => {
                 sistema::abrir_no_explorer(&pasta, false);
                 json!({ "ok": true, "pasta": pasta.display().to_string(), "aviso": aviso })
@@ -205,6 +273,15 @@ pub async fn salvar_material_ti(app: AppHandle, relatorio: Option<String>, esque
         }
     })
     .await
+}
+
+/// Pasta do conector em Documentos de quem está usando.
+fn pasta_de_material(app: &AppHandle) -> std::path::PathBuf {
+    app.path()
+        .document_dir()
+        .or_else(|_| app.path().desktop_dir())
+        .unwrap_or_else(|_| std::env::temp_dir())
+        .join("CORE LogiTrack - Conector Winthor")
 }
 
 fn gravar_arquivos(pasta: &std::path::Path, arquivos: &[(String, String)]) -> std::io::Result<std::path::PathBuf> {

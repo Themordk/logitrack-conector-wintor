@@ -8,7 +8,7 @@
  *     diferente de 127.0.0.1/localhost;
  *   - corpo JSON de no máximo 16 KB.
  *
- * Dois códigos: o comum só consulta e pede uma leitura; o de administrador também pausa,
+ * Dois códigos: o comum consulta, pede uma leitura e tenta de novo; o de administrador também pausa,
  * reprocessa e reinicia. O arquivo do segundo só abre para administradores do Windows.
  *
  * Respostas: { ok: true, ... } ou { ok: false, codigo, mensagem }.

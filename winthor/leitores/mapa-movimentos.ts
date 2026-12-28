@@ -13,12 +13,15 @@
  *   NF sem parceiro ou tipo de entrada              retida                      DOCUMENTO_INCOMPLETO
  *   itens lidos não batem com o cabeçalho           retido, lê de novo          LEITURA_INCOMPLETA
  *
- * Itens do mesmo produto em várias linhas são somados num item só (o LogiTrack faria o mesmo);
- * assim a conferência com o WMS compara produto a produto.
+ * Pedido: cada linha do Winthor vai separada, com o seu código (produto + NUMSEQ). Duas linhas do
+ * mesmo produto, como uma vendida e uma bonificada, continuam sendo duas no WMS, e o corte saberá
+ * em qual descontar. Requisição e nota não têm número de linha estável: somam por produto.
  */
 import { arredondar, num, txt } from './mapa-cadastros.js';
 
-export { diferencasItens, quantidadesPorProduto } from '../../motor/itens.js';
+import { diferencasItens, quantidadesPorProduto } from '../../motor/itens.js';
+
+export { diferencasItens, quantidadesPorProduto };
 
 type Linha = Record<string, unknown>;
 
@@ -41,6 +44,8 @@ export interface DocumentoMapeado {
 }
 
 export interface ItemConsolidado {
+  /** Código da linha no Winthor; só em pedido. */
+  codigo_item_erp?: string;
   produto_codigo_erp: string;
   quantidade: number;
   valor_total: number;
@@ -70,7 +75,46 @@ export function consolidarItens(linhas: Linha[]): { itens: ItemConsolidado[]; pr
   return { itens: [...mapa.values()], problema };
 }
 
-function dataIso(v: unknown): string | undefined {
+/**
+ * Uma linha por linha do pedido. Se algum código faltar ou repetir, volta à soma por produto:
+ * melhor um pedido certo e somado do que recusado.
+ */
+export function itensDoPedido(linhas: Linha[]): { itens: ItemConsolidado[]; problema: string | null } {
+  const somado = consolidarItens(linhas);
+  if (somado.problema) return somado;
+  const itens: ItemConsolidado[] = [];
+  const vistos = new Set<string>();
+  for (const l of linhas) {
+    const produto = txt(l.PRODUTO_CODIGO_ERP)!;
+    const seq = num(l.SEQ);
+    const quantidade = arredondar(num(l.QUANTIDADE) ?? 0);
+    if (quantidade === 0) continue; // linha zerada pelo corte, com outra do mesmo produto valendo
+    if (quantidade < 0) return { itens: somado.itens, problema: `${produto} com quantidade ${quantidade}` };
+    const codigo = `${num(l.CODPROD) ?? produto}-${seq}`;
+    if (seq === undefined || vistos.has(codigo)) return somado;
+    vistos.add(codigo);
+    itens.push({ codigo_item_erp: codigo, produto_codigo_erp: produto, quantidade, valor_total: arredondar(num(l.VALOR_TOTAL) ?? 0, 2) });
+  }
+  return { itens, problema: null };
+}
+
+type ItemDoc = { produto_codigo_erp: string; quantidade: number; codigo_item_erp?: string };
+
+/** Diferenças de itens entre o que o WMS tem e o que o Winthor mostra agora. */
+export function mudancasNosItens(doWms: ItemDoc[], doWinthor: ItemDoc[]): string[] {
+  // Documento enviado por versão anterior do conector não tem código de linha: compara por produto.
+  const porLinha = [...doWms, ...doWinthor].every((i) => i.codigo_item_erp);
+  const mapa = (itens: ItemDoc[]) => quantidadesPorProduto(itens.map((i) => ({ produto: porLinha ? `${i.produto_codigo_erp} linha ${i.codigo_item_erp!.split('-').pop()}` : i.produto_codigo_erp, quantidade: Number(i.quantidade) })));
+  return diferencasItens(mapa(doWms), mapa(doWinthor), { esperado: 'WMS', encontrado: 'Winthor' });
+}
+
+/** Mudanças do cabeçalho que obrigam a refazer o documento. Observação, vendedor e valor não obrigam. */
+export function mudancasNoCabecalho(aceito: Record<string, unknown>, atual: Record<string, unknown>): string[] {
+  const campos: [string, string][] = [['parceiro_codigo_erp', 'cliente'], ['tipo_saida_codigo_erp', 'tipo de saída'], ['rota_codigo_erp', 'rota']];
+  return campos.filter(([c]) => (aceito[c] ?? null) !== (atual[c] ?? null)).map(([c, nome]) => `${nome}: WMS ${String(aceito[c] ?? 'nenhum')}, Winthor ${String(atual[c] ?? 'nenhum')}`);
+}
+
+export function dataIso(v: unknown): string | undefined {
   if (v instanceof Date && !Number.isNaN(v.getTime())) return v.toISOString();
   const t = txt(v);
   if (!t) return undefined;
@@ -109,7 +153,7 @@ export function mapearPedido(cab: Linha, linhasItens: Linha[]): DocumentoMapeado
   const origem = txt(cab.ORIGEM) === 'REQ' ? 'REQ' : 'PED';
   const codigoErp = txt(cab.CODIGO_ERP) ?? '';
   const numero = num(cab.NUMERO) ?? num(cab.NUMERO_PEDIDO) ?? 0;
-  const { itens, problema } = consolidarItens(linhasItens);
+  const { itens, problema } = origem === 'PED' ? itensDoPedido(linhasItens) : consolidarItens(linhasItens);
   const veiculo = [txt(cab.VEICULO), txt(cab.PLACA)].filter(Boolean).join(' / ');
 
   const payload: Record<string, unknown> = {
@@ -120,6 +164,7 @@ export function mapearPedido(cab: Linha, linhasItens: Linha[]): DocumentoMapeado
     data_emissao: dataIso(cab.DATA_EMISSAO),
     valor_pedido: arredondar(num(cab.VALOR_PEDIDO) ?? 0, 2),
     itens: itens.map((i) => ({
+      ...(i.codigo_item_erp ? { codigo_item_erp: i.codigo_item_erp } : {}),
       produto_codigo_erp: i.produto_codigo_erp,
       quantidade: i.quantidade,
       valor_unit: i.quantidade > 0 ? arredondar(i.valor_total / i.quantidade, 6) : 0,

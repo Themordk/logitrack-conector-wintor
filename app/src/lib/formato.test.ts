@@ -1,8 +1,9 @@
+import { quando, quantidade } from './formato';
 import { describe, expect, it } from 'vitest';
-import { ambiente, duracao, horaOuData, intervalo, juntarPendencias, nomeDocumento, situacaoRotina } from './formato';
+import { ambiente, duracao, horaOuData, intervalo, nomeRegistro, situacaoRotina } from './formato';
 import type { Rotina } from './tipos';
 
-const rotina: Rotina = { nome: 'pedidos', titulo: 'Pedidos', intervaloMs: 60_000, pausada: false, rodando: false, ultimaEm: 1, ultimaDuracaoMs: 10, ultimaOkEm: 1, erro: null };
+const rotina: Rotina = { nome: 'pedidos', titulo: 'Pedidos', intervaloMs: 60_000, horario: null, pausada: false, rodando: false, ultimaEm: 1, ultimaDuracaoMs: 10, ultimaOkEm: 1, erro: null };
 
 describe('formato', () => {
   it('tempos', () => {
@@ -25,14 +26,21 @@ describe('formato', () => {
     expect(ambiente({ ambiente: 'producao', modo: 'normal' })?.rotulo).toBe('Produção');
     expect(ambiente({ ambiente: null, modo: null })).toBeNull();
   });
-  it('nome do documento e lista única de pendências', () => {
-    expect(nomeDocumento('WTH-PED-123')).toBe('Pedido 123');
-    expect(nomeDocumento('OUTRO')).toBe('OUTRO');
-    const l = juntarPendencias(
-      [{ entidade: 'documento_saida', chave: 'WTH-PED-2', codigo: 'X', mensagem: 'm', criado_em: 20 }],
-      [{ id: 1, entidade: 'produto', chave: 'WTH-PROD-9', erro_codigo: 'C', erro_mensagem: null, responsavel: 'cadastro_cliente', atualizado_em: 10 }],
-    );
-    expect(l.map((x) => x.documento)).toEqual(['Produto 9', 'Pedido 2']);
-    expect(l[0]!.quem).toBe('Cadastro no Winthor');
+  it('nome do registro', () => {
+    expect(nomeRegistro('WTH-PED-123')).toBe('Pedido 123');
+    expect(nomeRegistro('WTH-NFE-9001', '5521-1')).toBe('Nota 5521-1');
+    expect(nomeRegistro('WTH-NFE-9001')).toBe('Nota da transação 9001');
+    expect(nomeRegistro('OUTRO')).toBe('OUTRO');
   });
+});
+
+it('rotina diária e quantidades', () => {
+  expect(quando({ horario: '03:00', intervaloMs: 86_400_000 })).toBe('todo dia às 03:00');
+  expect(quando({ horario: null, intervaloMs: 900_000 })).toBe('a cada 15 min');
+  expect(duracao(212_000)).toBe('4 min');
+  expect(nomeRegistro('WTH-NFS-77', '900-1')).toBe('Nota de saída 900-1');
+  expect(nomeRegistro('WTH-NFE-77')).toBe('Nota da transação 77');
+  expect(quantidade(38.42 - 35.9)).toBe('2,52');
+  expect(quantidade(-0.0000001)).toBe('0');
+  expect(situacaoRotina({ ...rotina, horario: '03:00', ultimaOkEm: null }, true).rotulo).toBe('Programada');
 });

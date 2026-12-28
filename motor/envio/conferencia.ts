@@ -45,6 +45,22 @@ export function itensEnviados(m: Mensagem): Map<string, number> {
   return quantidadesPorProduto((p.itens ?? []).map((i) => ({ produto: String(i.produto_codigo_erp), quantidade: Number(i.quantidade) })));
 }
 
+const linhasDe = (m: Mensagem) => (JSON.parse(m.payload ?? '{}') as { itens?: { codigo_item_erp?: string; produto_codigo_erp: string; quantidade: number }[] }).itens ?? [];
+
+/** Pedido com código de linha: cada linha tem de estar no WMS com o mesmo produto e a mesma quantidade. */
+function conferirLinhas(m: Mensagem, gravadas: Record<string, unknown>[]): void {
+  const enviadas = linhasDe(m);
+  // WMS que não devolve o código da linha: vale a comparação por produto, logo abaixo.
+  if (!enviadas.length || !enviadas.every((i) => i.codigo_item_erp) || !gravadas.some((l) => l.codigo_erp)) return;
+  const doWms = new Map(gravadas.map((l) => [String(l.codigo_erp ?? ''), `${String(l.codigo_erp_produto ?? '')}|${arredondarQtd(Number(l.quantidade))}`]));
+  const cortado = gravadas.length >= MAX_LINHAS_CONSULTA_WMS && enviadas.length > gravadas.length;
+  const erradas = enviadas.filter((i) => {
+    const w = doWms.get(i.codigo_item_erp!);
+    return w === undefined ? !cortado : w !== `${i.produto_codigo_erp}|${arredondarQtd(Number(i.quantidade))}`;
+  });
+  if (erradas.length) throw new DivergenciaWms(`linhas no WMS diferentes das enviadas (${erradas.slice(0, 10).map((i) => `${i.produto_codigo_erp} linha ${i.codigo_item_erp}`).join('; ')})`);
+}
+
 async function buscar(op: OpcoesConferencia, m: Mensagem): Promise<Record<string, any>> {
   let resp;
   try {
@@ -100,12 +116,16 @@ export async function conferirNoWms(op: OpcoesConferencia, m: Mensagem): Promise
     else semCodigo.push(arredondarQtd(Number(l.quantidade)));
   }
   const doWms = quantidadesPorProduto(conhecidos);
-  const parcial = linhas.length >= MAX_LINHAS_CONSULTA_WMS && enviados.size > linhas.length;
+  conferirLinhas(m, linhas);
+  const esperadas = linhasDe(m).length;
+  const parcial = linhas.length >= MAX_LINHAS_CONSULTA_WMS && esperadas > linhas.length;
 
   if (parcial) {
-    const dif = diferencasItens(new Map([...enviados].filter(([p]) => doWms.has(p))), doWms, { esperado: 'enviado', encontrado: 'WMS' });
+    // Produto repetido em linhas que não vieram na consulta chega com menos aqui: só o excesso é erro.
+    const repetido = esperadas > enviados.size;
+    const dif = diferencasItens(new Map([...enviados].filter(([p, q]) => doWms.has(p) && !(repetido && doWms.get(p)! < q))), new Map([...doWms].filter(([p, q]) => !(repetido && q < (enviados.get(p) ?? 0)))), { esperado: 'enviado', encontrado: 'WMS' });
     if (dif.length || semCodigo.length) throw new DivergenciaWms(`itens no WMS diferentes do enviado (${dif.slice(0, 10).join('; ') || `${semCodigo.length} sem código`})`);
-    if (m.itens_gravados !== enviados.size) throw new DivergenciaWms(`o WMS mostrou ${linhas.length} de ${enviados.size} itens e não confirmou quantos gravou`);
+    if (m.itens_gravados !== esperadas) throw new DivergenciaWms(`o WMS mostrou ${linhas.length} de ${esperadas} itens e não confirmou quantos gravou`);
     return { itens: doWms, parcial: true };
   }
 

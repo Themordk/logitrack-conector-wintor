@@ -1,6 +1,6 @@
 /* =====================================================================
    CORE LogiTrack x Winthor — Fase A — Etapa E1
-   02_views_wms_clt.sql                                   versão 1.2
+   02_views_wms_clt.sql                                   versão 1.3
    Oracle 19 · tabelas do Winthor no schema {{ESQUEMA}} · filial {{FILIAL}}
 
    ONDE AS VIEWS SÃO CRIADAS
@@ -11,7 +11,7 @@
    {{ESQUEMA}}.WMS_CLT_* e UPDATE em {{ESQUEMA}}.PCPEDC.
 
    O QUE ESTE SCRIPT FAZ
-   Cria 11 views novas, todas com prefixo WMS_CLT_, que o conector do
+   Cria 15 views novas, todas com prefixo WMS_CLT_, que o conector do
    LogiTrack vai ler. Não altera nenhuma tabela e não mexe nas views
    antigas (WMS_PEDIDOSCAB, WMS_PRODUTOS etc.), que continuam como estão.
 
@@ -348,7 +348,10 @@ SELECT 'WTH-NFE-' || TO_CHAR(n.numtransent)                  AS codigo_erp,
        COUNT(DISTINCT CASE WHEN m.dtcancel IS NULL THEN m.codprod END) AS qtd_itens,
        COUNT(DISTINCT m.codoper)                             AS qtd_codoper,
        CASE WHEN COUNT(CASE WHEN m.dtcancel IS NULL THEN 1 END) = 0
-            THEN 1 ELSE 0 END                                AS cancelada
+            THEN 1 ELSE 0 END                                AS cancelada,
+       SUM(CASE WHEN m.dtcancel IS NULL
+                THEN ORA_HASH(TO_CHAR(m.codprod) || '|' || TO_CHAR(m.qt) || '|' || TO_CHAR(m.punit)
+                              || '|' || m.unidade || '|' || m.codoper) END) AS assinatura_itens
   FROM {{esquema}}.pcnfent n
   JOIN {{esquema}}.pcmov   m ON m.numtransent = n.numtransent
  WHERE m.codoper IN ('E', 'EB', 'ET', 'EF', 'ER', 'ED')
@@ -384,7 +387,10 @@ SELECT 'WTH-NFE-' || TO_CHAR(m.numtransent)                  AS documento_codigo
 
 
 /* ---------------------------------------------------------------------
-   9. WMS_CLT_PEDIDOS  (pedidos de venda + requisições a enviar)
+   9. WMS_CLT_PEDIDOS_TODOS e WMS_CLT_PEDIDOS  (pedidos de venda + requisições)
+   WMS_CLT_PEDIDOS_TODOS traz também o pedido já importado e o faturado. O conector
+   usa para reenviar o pedido alterado depois de ir ao WMS (sempre pelo NUMERO) e,
+   uma vez por dia, para a conciliação (sempre por DATA_PEDIDO, últimos dias).
    Pedidos: mantidos os filtros atuais, como combinado —
      POSICAO IN ('L','M'), TIPOVENDA = 'VV', CONDVENDA = 10, filial {{FILIAL}} —
      e LOCALIZACAOPEDIDO IS NULL (ainda não importado pelo WMS).
@@ -403,7 +409,7 @@ SELECT 'WTH-NFE-' || TO_CHAR(m.numtransent)                  AS documento_codigo
      WMS_CARREGAMENTO deixa de ser necessária).
    - PRIORIDADE_WINTHOR mantém a regra antiga (ORIGEMPED = 'R' -> 0).
    --------------------------------------------------------------------- */
-CREATE OR REPLACE VIEW {{esquema}}.wms_clt_pedidos AS
+CREATE OR REPLACE VIEW {{esquema}}.wms_clt_pedidos_todos AS
 SELECT 'PED'                                                 AS origem,
        c.numped                                              AS numero,
        'WTH-PED-' || TO_CHAR(c.numped)                       AS codigo_erp,
@@ -423,7 +429,9 @@ SELECT 'PED'                                                 AS origem,
        CASE WHEN c.origemped = 'R' THEN 0 ELSE 1 END         AS prioridade_winthor,
        c.posicao                                             AS posicao,
        c.origemped                                           AS origemped,
-       (SELECT COUNT(*) FROM {{esquema}}.pcpedi i WHERE i.numped = c.numped) AS qtd_itens
+       (SELECT COUNT(*) FROM {{esquema}}.pcpedi i WHERE i.numped = c.numped) AS qtd_itens,
+       c.localizacaopedido                                   AS localizacaopedido,
+       c.data                                                AS data_pedido
   FROM {{esquema}}.pcpedc c
   LEFT JOIN {{esquema}}.pcclientendent ent ON ent.codendentcli = c.codendentcli
   LEFT JOIN {{esquema}}.pcpraca  pr ON pr.codpraca   = COALESCE(ent.codpracaent, c.codpraca)
@@ -431,8 +439,7 @@ SELECT 'PED'                                                 AS origem,
                        AND NVL(c.numcar, 0) > 0
   LEFT JOIN {{esquema}}.pcveicul v  ON v.codveiculo  = cg.codveiculo
   LEFT JOIN {{esquema}}.pcusuari u  ON u.codusur     = c.codusur
- WHERE c.posicao IN ('L', 'M')
-   AND c.localizacaopedido IS NULL
+ WHERE c.posicao IN ('L', 'M', 'F')
    AND TO_CHAR(c.codfilial) = '{{FILIAL}}'
    AND c.tipovenda = 'VV'
    AND c.condvenda = 10
@@ -456,11 +463,22 @@ SELECT 'REQ',
        r.situacao,
        CAST(NULL AS VARCHAR2(10)),
        (SELECT COUNT(*) FROM {{esquema}}.pcprereqmatconsumoi i
-         WHERE i.numprerequisicao = r.numprerequisicao)
+         WHERE i.numprerequisicao = r.numprerequisicao),
+       CAST(NULL AS VARCHAR2(20)),
+       r.data
   FROM {{esquema}}.pcprereqmatconsumoc r
   LEFT JOIN {{esquema}}.pcempr e ON e.matricula = r.codfuncreq
  WHERE r.situacao = 'L'
    AND TO_CHAR(r.codfilial) = '{{FILIAL}}';
+
+/* Só o que ainda não foi importado pelo WMS: é o que o conector lê a cada minuto. */
+CREATE OR REPLACE VIEW {{esquema}}.wms_clt_pedidos AS
+SELECT origem, numero, codigo_erp, numero_pedido, codigo_parceiro_origem, parceiro_codigo_erp,
+       tipo_saida_codigo_erp, data_emissao, valor_pedido, rota_codigo_erp, numcar, placa, veiculo,
+       vendedor, prioridade_winthor, posicao, origemped, qtd_itens
+  FROM {{esquema}}.wms_clt_pedidos_todos
+ WHERE localizacaopedido IS NULL
+   AND posicao IN ('L', 'M');
 
 
 /* ---------------------------------------------------------------------
@@ -520,7 +538,7 @@ SELECT 'PED'                                    AS origem,
             THEN 1 ELSE 0 END                   AS cancelado,
        (SELECT COUNT(*)  FROM {{esquema}}.pcpedi i WHERE i.numped = c.numped) AS qtd_itens,
        (SELECT SUM(i.qt) FROM {{esquema}}.pcpedi i WHERE i.numped = c.numped) AS soma_quantidade,
-       (SELECT SUM(ORA_HASH(TO_CHAR(i.codprod) || '|' || TO_CHAR(i.qt)))
+       (SELECT SUM(ORA_HASH(TO_CHAR(i.codprod) || '|' || TO_CHAR(i.numseq) || '|' || TO_CHAR(i.qt)))
           FROM {{esquema}}.pcpedi i WHERE i.numped = c.numped)              AS assinatura_itens
   FROM {{esquema}}.pcpedc c
  WHERE TO_CHAR(c.codfilial) = '{{FILIAL}}'
@@ -539,6 +557,76 @@ SELECT 'REQ',
           FROM {{esquema}}.pcprereqmatconsumoi i WHERE i.numprerequisicao = r.numprerequisicao)
   FROM {{esquema}}.pcprereqmatconsumoc r
  WHERE TO_CHAR(r.codfilial) = '{{FILIAL}}';
+
+
+/* ---------------------------------------------------------------------
+   12. WMS_CLT_ESTOQUE
+   Saldo por produto na filial, para a conciliação diária com o WMS.
+   QUANTIDADE = estoque gerencial (QTESTGER). A confirmar com o consultor:
+   é este o campo que o cliente considera como saldo físico do depósito?
+   O conector lê a view uma vez por dia, no horário da conciliação.
+   --------------------------------------------------------------------- */
+CREATE OR REPLACE VIEW {{esquema}}.wms_clt_estoque AS
+SELECT e.codprod                                AS codprod,
+       'WTH-PROD-' || TO_CHAR(e.codprod)        AS produto_codigo_erp,
+       TRIM(p.descricao)                        AS descricao,
+       NVL(e.qtestger, 0)                       AS quantidade,
+       NVL(e.qtreserv, 0)                       AS reservada,
+       NVL(e.qtbloqueada, 0)                    AS bloqueada
+  FROM {{esquema}}.pcest e
+  JOIN {{esquema}}.pcprodut p ON p.codprod = e.codprod
+ WHERE TO_CHAR(e.codfilial) = '{{FILIAL}}'
+   AND NVL(e.qtestger, 0) <> 0;
+
+
+/* ---------------------------------------------------------------------
+   13. WMS_CLT_NFSAIDA
+   Nota fiscal de saída dos pedidos faturados, para a etiqueta e a expedição
+   no WMS. SITUACAO sai do retorno da SEFAZ (SITUACAONFE) e do DTCANCEL:
+     100, 150            AUTORIZADA
+     101, 151, 155       CANCELADA (ou DTCANCEL preenchida)
+     110, 301, 302, 303  DENEGADA
+     demais              AGUARDANDO (o conector não envia)
+   A confirmar com o consultor: SITUACAONFE, AMBIENTENFE e NUMVOLUME.
+   O conector SEMPRE filtra por DATA_SAIDA (últimos dias) ou NUMERO_PEDIDO.
+   --------------------------------------------------------------------- */
+CREATE OR REPLACE VIEW {{esquema}}.wms_clt_nfsaida AS
+SELECT 'WTH-NFS-' || TO_CHAR(n.numtransvenda)   AS codigo_erp,
+       n.numtransvenda                          AS numtransvenda,
+       'WTH-PED-' || TO_CHAR(n.numped)          AS pedido_codigo_erp,
+       n.numped                                 AS numero_pedido,
+       n.numnota                                AS numero_nota,
+       TRIM(n.serie)                            AS serie,
+       TRIM(n.chavenfe)                         AS chave_nfe,
+       CASE WHEN n.dtcancel IS NOT NULL
+              OR TO_CHAR(n.situacaonfe) IN ('101', '151', '155')        THEN 'CANCELADA'
+            WHEN TO_CHAR(n.situacaonfe) IN ('100', '150')               THEN 'AUTORIZADA'
+            WHEN TO_CHAR(n.situacaonfe) IN ('110', '301', '302', '303') THEN 'DENEGADA'
+            ELSE 'AGUARDANDO' END               AS situacao,
+       n.dtsaida                                AS data_saida,
+       n.dtcancel                               AS data_cancelamento,
+       TO_CHAR(n.protocolonfe)                  AS protocolo,
+       CASE WHEN TO_CHAR(n.ambientenfe) IN ('H', '2')
+            THEN '2' ELSE '1' END               AS ambiente,
+       n.vltotal                                AS valor_total,
+       n.vlfrete                                AS valor_frete,
+       n.numvolume                              AS qtd_volumes,
+       n.totpeso                                AS peso_bruto
+  FROM {{esquema}}.pcnfsaid n
+ WHERE TO_CHAR(n.codfilial) = '{{FILIAL}}'
+   AND n.especie = 'NF'
+   AND n.numped > 0;
+
+
+/* ---------------------------------------------------------------------
+   14. WMS_CLT_VERSAO
+   Versão deste script e filial gravada nas views. O conector avisa quando o
+   banco está com uma versão mais antiga do que a que ele pede.
+   --------------------------------------------------------------------- */
+CREATE OR REPLACE VIEW {{esquema}}.wms_clt_versao AS
+SELECT '1.3'                                    AS versao,
+       '{{FILIAL}}'                             AS filial
+  FROM dual;
 
 
 /* =====================================================================
@@ -566,9 +654,13 @@ SELECT 'REQ',
 /* =====================================================================
    ROLLBACK — remove apenas as views criadas por este script
    =====================================================================
+DROP VIEW {{esquema}}.wms_clt_versao;
+DROP VIEW {{esquema}}.wms_clt_nfsaida;
+DROP VIEW {{esquema}}.wms_clt_estoque;
 DROP VIEW {{esquema}}.wms_clt_pedidos_situacao;
 DROP VIEW {{esquema}}.wms_clt_pedidos_item;
 DROP VIEW {{esquema}}.wms_clt_pedidos;
+DROP VIEW {{esquema}}.wms_clt_pedidos_todos;
 DROP VIEW {{esquema}}.wms_clt_nfent_item;
 DROP VIEW {{esquema}}.wms_clt_nfent;
 DROP VIEW {{esquema}}.wms_clt_embalagens;

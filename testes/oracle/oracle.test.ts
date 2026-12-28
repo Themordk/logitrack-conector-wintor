@@ -12,13 +12,15 @@ import { Fila } from '../../motor/fila/fila.js';
 import { aplicarFuso } from '../../motor/fuso.js';
 import { loggerSilencioso } from '../../motor/log.js';
 import { executarDiagnostico } from '../../winthor/diagnostico.js';
+import { conciliarDocumentos, conciliarEstoque } from '../../winthor/conciliacao.js';
 import { lerCadastros } from '../../winthor/leitores/cadastros.js';
 import { criarPosDocumento } from '../../winthor/leitores/marcacao.js';
 import { acompanharPedidos, lerNfEntrada, lerPedidos } from '../../winthor/leitores/movimentos.js';
+import { lerNotasSaida } from '../../winthor/leitores/nota-saida.js';
 import { FonteOracle } from '../../winthor/oracle/fonte.js';
 import { testarOracle, testarViews } from '../../programa/assistente.js';
 import { VIEWS } from '../../winthor/oracle/views.js';
-import { GatewayFalso } from '../gateway-falso.js';
+import { chaveNfe, GatewayFalso } from '../gateway-falso.js';
 import { aplicarScripts, comandos, CONEXAO, criarWinthorFicticio, ESQUEMA, FILIAL, inserir, script, SENHA_CONECTOR } from './banco.js';
 
 const PRODUTOS = 1200;
@@ -104,7 +106,7 @@ test('diagnóstico: views, colunas e permissões conferem com o usuário do cone
   const itens = await executarDiagnostico(cfg, { lerSegredos: () => ({ oracleSenha: SENHA_CONECTOR, apiKey: gw.apiKey }), criarTransporte: () => new HttpTransporte(gw.url, gw.apiKey, 5_000, null) });
   const ruins = itens.filter((i) => ['Oracle', 'Views', 'LogiTrack'].includes(i.grupo) && i.situacao !== 'OK');
   assert.deepEqual(ruins, []);
-  assert.equal(itens.filter((i) => i.grupo === 'Views').length, 11);
+  assert.equal(itens.filter((i) => i.grupo === 'Views').length, 15);
 });
 
 test('assistente: conecta, acha o esquema, confere as views e aponta o campo e a view que faltam', async () => {
@@ -138,7 +140,7 @@ test('assistente: conecta, acha o esquema, confere as views e aponta o campo e a
     assert.deepEqual(v('ROTAS').campos.map((x) => [x.nome, x.problema]), [['ATIVO', 'falta']]);
     assert.deepEqual(v('NFENT').campos.map((x) => [x.nome, x.problema]), [['DATA_ENTRADA', 'tipo']]);
     assert.equal(v('GRUPOS').situacao, 'falta');
-    assert.equal(c.views.filter((x) => x.situacao === 'ok').length, 8);
+    assert.equal(c.views.filter((x) => x.situacao === 'ok').length, 11);
   } finally {
     await dba.execute(`CREATE OR REPLACE VIEW ${ESQUEMA}.WMS_CLT_ROTAS AS ${rotas}`);
     await dba.execute(`CREATE OR REPLACE VIEW ${ESQUEMA}.WMS_CLT_NFENT AS ${notas}`);
@@ -164,7 +166,10 @@ test('pedido: conferido no WMS e marcado no Winthor; a data é a da filial', asy
   await pedido(100, [[1, 10], [2, 5], [1, 2]]);
   await lerPedidos(ctx());
   await enviar();
-  assert.deepEqual(gw.documento('documentos-saida', 'WTH-PED-100')!.itens, [{ codigo_erp_produto: 'WTH-PROD-1', quantidade: 12 }, { codigo_erp_produto: 'WTH-PROD-2', quantidade: 5 }]);
+  assert.deepEqual(gw.documento('documentos-saida', 'WTH-PED-100')!.itens, [
+    { codigo_erp_produto: 'WTH-PROD-1', codigo_erp: '1-1', quantidade: 10 }, { codigo_erp_produto: 'WTH-PROD-2', codigo_erp: '2-2', quantidade: 5 },
+    { codigo_erp_produto: 'WTH-PROD-1', codigo_erp: '1-3', quantidade: 2 },
+  ]);
   const [c] = await linhas(`SELECT LOCALIZACAOPEDIDO, DTWMS FROM ${ESQUEMA}.PCPEDC WHERE NUMPED = 100`);
   assert.equal(c!.LOCALIZACAOPEDIDO, 'WMS');
   assert.ok(c!.DTWMS instanceof Date);
@@ -192,6 +197,28 @@ test('nota de 1.200 itens, com linhas repetidas: igual nos dois sistemas', async
   assert.equal(w.size, PRODUTOS);
   assert.equal(w.get('WTH-PROD-1'), 5);
   assert.ok(fila.ultimaMensagem('documento_entrada', 'WTH-NFE-500')!.conferido_em);
+
+  // Sem mudança, os 1.200 itens não são lidos de novo; mudou uma quantidade, são.
+  const lidas = async () => {
+    const sqls: string[] = [];
+    const espia = new Proxy(fonte, { get: (o, k) => {
+      const v = Reflect.get(o, k);
+      if (typeof v !== 'function') return v;
+      return (...a: unknown[]) => (k === 'naMesmaFoto' ? v.call(o, (l: { consultar: (s: string, b: unknown) => unknown }) => (a[0] as (x: unknown) => unknown)({ consultar: (s: string, b: unknown) => { sqls.push(s); return l.consultar(s, b); } })) : (typeof a[0] === 'string' && sqls.push(a[0]), v.apply(o, a)));
+    } });
+    await lerNfEntrada({ ...ctx(), oracle: espia as typeof fonte });
+    return sqls.filter((s) => s.includes('NFENT_ITEM')).length > 0;
+  };
+  await lidas();
+  assert.equal(await lidas(), false);
+  await dba.execute(`UPDATE ${ESQUEMA}.PCMOV SET QT = QT + 1 WHERE NUMTRANSENT = 500 AND CODPROD = 7`);
+  await dba.commit();
+  assert.equal(await lidas(), true);
+  assert.deepEqual(fila.listarPendencias().map((x) => x.codigo), ['DOCUMENTO_ALTERADO_APOS_ENVIO']);
+  await dba.execute(`UPDATE ${ESQUEMA}.PCMOV SET QT = QT - 1 WHERE NUMTRANSENT = 500 AND CODPROD = 7`);
+  await dba.commit();
+  assert.equal(await lidas(), true);
+  assert.deepEqual(fila.listarPendencias(), []);
 });
 
 test('mesma foto: item gravado por outra pessoa no meio da leitura não aparece pela metade', async () => {
@@ -215,19 +242,89 @@ test('pedido aberto por um usuário no Winthor: espera e tenta depois, sem trava
   assert.equal((await fonte.marcarPedidoConferido(300, () => null)).resultado, 'marcado');
 });
 
-test('quantidade mudada e pedido cancelado no Winthor depois do envio são percebidos', async () => {
-  await pedido(400, [[1, 10]]);
+test('pedido já marcado e alterado no Winthor: cancela no WMS, reenvia a versão nova e, se cancelado depois, cancela', async () => {
+  await pedido(400, [[1, 10], [1, 2]]);
   await lerPedidos(ctx());
   await enviar();
   await acompanharPedidos(ctx());
-  await dba.execute(`UPDATE ${ESQUEMA}.PCPEDI SET QT = 7 WHERE NUMPED = 400`);
+  await dba.execute(`UPDATE ${ESQUEMA}.PCPEDI SET QT = 7 WHERE NUMPED = 400 AND QT = 10`);
   await dba.commit();
-  assert.equal((await acompanharPedidos(ctx())).alteradosAposEnvio, 1);
+  const antigo = gw.documento('documentos-saida', 'WTH-PED-400')!;
+  assert.equal((await linhas(`SELECT LOCALIZACAOPEDIDO FROM ${ESQUEMA}.PCPEDC WHERE NUMPED = 400`))[0]!.LOCALIZACAOPEDIDO, 'WMS');
+  assert.equal((await acompanharPedidos(ctx())).substituidos, 1);
+  await enviar();
+  assert.equal(antigo.status, 9);
+  await acompanharPedidos(ctx());
+  await enviar();
+  const novo = gw.documento('documentos-saida', 'WTH-PED-400')!;
+  assert.notEqual(novo.id, antigo.id);
+  assert.deepEqual(novo.itens.map((i) => i.quantidade).sort(), [2, 7], 'as duas linhas do mesmo produto continuam separadas');
+  assert.deepEqual(fila.listarPendencias(), []);
+  assert.equal((await acompanharPedidos(ctx())).alteradosAposEnvio, 0);
   await dba.execute(`UPDATE ${ESQUEMA}.PCPEDC SET DTCANCEL = SYSDATE, POSICAO = 'C' WHERE NUMPED = 400`);
   await dba.commit();
   assert.equal((await acompanharPedidos(ctx())).cancelamentos, 1);
   await enviar();
   assert.equal(gw.documento('documentos-saida', 'WTH-PED-400')!.status, 9);
+});
+
+test('conciliação: acha o que falta, o que sobra e o que difere, e compara o estoque', async () => {
+  const conc = { ...ctx(), transporte, consulta: { porSegundo: 5_000, esperaMs: 1 } };
+  await pedido(500, [[1, 10], [2, 3]]);
+  await pedido(501, [[1, 4]]);
+  await pedido(502, [[3, 4]]);
+  await nota(90500, [[1, 7]]);
+  await lerPedidos(ctx());
+  await lerNfEntrada(ctx());
+  await enviar();
+  await pedido(503, [[4, 1]], { POSICAO: 'F' });
+  await conciliarDocumentos(conc);
+  const achados = () => (fila.db.prepare(`SELECT chave || ':' || codigo AS x FROM conciliacao_item WHERE conciliacao_id = (SELECT MAX(id) FROM conciliacao) ORDER BY 1`).all() as { x: string }[]).map((l) => l.x);
+  assert.deepEqual(achados().filter((x) => /-(50\d|90500):/.test(x)), ['WTH-PED-503:FALTA_NO_WMS']);
+
+  await dba.execute(`UPDATE ${ESQUEMA}.PCPEDC SET DTCANCEL = SYSDATE, POSICAO = 'C' WHERE NUMPED = 501`);
+  await dba.commit();
+  gw.documento('documentos-saida', 'WTH-PED-502')!.itens[0]!.quantidade = 9;
+  gw.documentos.get('documentos-entrada')!.delete('WTH-NFE-90500');
+  await conciliarDocumentos(conc);
+  assert.deepEqual(achados().filter((x) => /-(50\d|90500):/.test(x)), ['WTH-NFE-90500:FALTA_NO_WMS', 'WTH-PED-501:SO_NO_WMS', 'WTH-PED-502:ITENS_DIFERENTES', 'WTH-PED-503:FALTA_NO_WMS']);
+
+  await inserir(dba, 'PCEST', [
+    { CODFILIAL: FILIAL, CODPROD: 1, QTESTGER: 100, QTRESERV: 0, QTBLOQUEADA: 0 }, { CODFILIAL: FILIAL, CODPROD: 2, QTESTGER: 5.5, QTRESERV: 1, QTBLOQUEADA: 0 },
+    { CODFILIAL: FILIAL, CODPROD: 3, QTESTGER: 0, QTRESERV: 0, QTBLOQUEADA: 0 }, { CODFILIAL: '99', CODPROD: 4, QTESTGER: 70, QTRESERV: 0, QTBLOQUEADA: 0 },
+  ]);
+  await dba.commit();
+  gw.estoque = new Map([['WTH-PROD-1', 100], ['WTH-PROD-2', 5]]);
+  assert.deepEqual(await conciliarEstoque(conc), { conferidos: 2, aCaminho: 0, diferencas: 1 });
+  assert.deepEqual({ ...fila.db.prepare(`SELECT no_erp, no_wms FROM conciliacao_item WHERE chave = 'WTH-PROD-2'`).get() }, { no_erp: 5.5, no_wms: 5 });
+});
+
+test('nota de saída: vai ao WMS quando o pedido é faturado; cancelada com o pedido aberto, segura', async () => {
+  await pedido(600, [[1, 10]]);
+  await lerPedidos(ctx());
+  await enviar();
+  await dba.execute(`UPDATE ${ESQUEMA}.PCPEDC SET POSICAO = 'F' WHERE NUMPED = 600`);
+  const nf = (n: number, extra: Record<string, unknown>) => inserir(dba, 'PCNFSAID', [{
+    NUMTRANSVENDA: n, CODFILIAL: FILIAL, NUMPED: 600, NUMNOTA: n, SERIE: '1', ESPECIE: 'NF', CHAVENFE: chaveNfe(n), PROTOCOLONFE: 123260000000001, AMBIENTENFE: 'P', DTSAIDA: hoje(), VLTOTAL: 15, VLFRETE: 0, NUMVOLUME: 2, TOTPESO: 12, ...extra,
+  }]);
+  await nf(6001, { SITUACAONFE: 100 });
+  await nf(6002, { SITUACAONFE: 0 });
+  await dba.commit();
+  assert.equal((await lerNotasSaida(ctx())).enfileiradas, 1);
+  await enviar();
+  assert.deepEqual([gw.notas.size, gw.notas.get('WTH-NFS-6001')!.corpo.qtd_volumes, gw.notas.get('WTH-NFS-6001')!.pedido], [1, 2, 'WTH-PED-600']);
+  assert.equal((await lerNotasSaida(ctx())).enfileiradas, 0, 'lida de novo, igual: não repete');
+
+  await dba.execute(`UPDATE ${ESQUEMA}.PCNFSAID SET DTCANCEL = TRUNC(SYSDATE), SITUACAONFE = 101 WHERE NUMTRANSVENDA = 6001`);
+  await dba.commit();
+  assert.equal((await lerNotasSaida(ctx())).seguradas, 1);
+  await dba.execute(`UPDATE ${ESQUEMA}.PCNFSAID SET SITUACAONFE = 100 WHERE NUMTRANSVENDA = 6002`);
+  await dba.commit();
+  await lerNotasSaida(ctx());
+  await enviar();
+  assert.equal((await lerNotasSaida(ctx())).canceladas, 1);
+  await enviar();
+  assert.deepEqual([gw.notas.get('WTH-NFS-6001')!.situacao, gw.notas.get('WTH-NFS-6002')!.situacao, gw.documento('documentos-saida', 'WTH-PED-600')!.status], ['CANCELADA', 'AUTORIZADA', 0]);
 });
 
 test('permissões mínimas: o usuário do conector não altera nada além da marcação', async () => {

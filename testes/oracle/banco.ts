@@ -37,7 +37,7 @@ const TEXTO = /^(CODFILIAL|CODFAB|CODOPER|NUMERO|NUMEROENT|CODIGO)$/;
 function tipo(coluna: string): string {
   if (TEXTO.test(coluna)) return 'VARCHAR2(60)';
   if (/^(DT|DATA$)/.test(coluna)) return 'DATE';
-  if (/^(NUM|COD|QT|VL|PESO|PUNIT|PVENDA|CONDVENDA|MATRICULA|ROTA$)/.test(coluna)) return 'NUMBER';
+  if (/^(NUM|COD|QT|VL|PESO|TOTPESO|PUNIT|PVENDA|CONDVENDA|MATRICULA|SITUACAONFE|PROTOCOLONFE|ROTA$)/.test(coluna)) return 'NUMBER';
   return 'VARCHAR2(200)';
 }
 

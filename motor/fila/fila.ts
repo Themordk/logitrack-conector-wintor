@@ -75,6 +75,7 @@ export interface Mensagem {
   conferido_em: number | null;
   /** Itens que o LogiTrack disse ter gravado na resposta do envio. */
   itens_gravados: number | null;
+  marcado_em: number | null;
   /** Falhas ocorridas com o LogiTrack comprovadamente no ar (ver marcarRetentativa). */
   falhas_no_ar: number;
   ultima_falha_em: number | null;
@@ -104,6 +105,8 @@ export interface EntradaCancelamento {
   motivo?: string;
   prioridade?: number;
   origem?: string;
+  /** O que a rota de cancelamento precisa além do código (ex.: o pedido da nota). */
+  dados?: Record<string, unknown>;
 }
 
 export type ResultadoEnfileirar = 'novo' | 'atualizado' | 'sem_mudanca' | 'descartado';
@@ -120,7 +123,7 @@ export interface OpcoesFila {
 /** Fila criada por um conector mais novo: não abrir (nem "recuperar") com este. */
 export class ErroVersaoFila extends Error {}
 
-const SCHEMA_VERSAO = 4;
+const SCHEMA_VERSAO = 5;
 /** Falhas com o LogiTrack no ar antes de desistir de um item que já passou do prazo. */
 const FALHAS_NO_AR_PARA_PARAR = 10;
 
@@ -130,7 +133,11 @@ const COLUNAS_V4: [string, string][] = [
   ['itens_gravados', 'INTEGER'],
   ['falhas_no_ar', 'INTEGER NOT NULL DEFAULT 0'],
   ['ultima_falha_em', 'INTEGER'],
+  // v5
+  ['marcado_em', 'INTEGER'],
 ];
+/** v5: quem deu a pendência por resolvida, e por quê. */
+const COLUNAS_PENDENCIA: [string, string][] = [['resolvido_por', 'TEXT'], ['resolvido_motivo', 'TEXT']];
 
 const DDL = `
 CREATE TABLE IF NOT EXISTS meta (chave TEXT PRIMARY KEY, valor TEXT);
@@ -253,6 +260,43 @@ CREATE TABLE IF NOT EXISTS observacao (
   PRIMARY KEY (entidade, chave)
 );
 
+-- v5: o que a tela Documentos mostra e procura (o conteúdo inteiro fica cifrado). Sem nome nem CPF/CNPJ.
+CREATE TABLE IF NOT EXISTS documento (
+  entidade TEXT NOT NULL,
+  chave    TEXT NOT NULL,
+  numero   TEXT,
+  parceiro TEXT,
+  itens    INTEGER,
+  PRIMARY KEY (entidade, chave)
+);
+CREATE INDEX IF NOT EXISTS ix_documento_numero ON documento (numero);
+CREATE INDEX IF NOT EXISTS ix_documento_vinculo ON documento (entidade, parceiro);
+
+-- v5: comparação diária entre o ERP e o WMS.
+CREATE TABLE IF NOT EXISTS conciliacao (
+  id         INTEGER PRIMARY KEY AUTOINCREMENT,
+  tipo       TEXT    NOT NULL,
+  inicio     INTEGER NOT NULL,
+  fim        INTEGER NOT NULL,
+  desde      INTEGER,
+  conferidos INTEGER NOT NULL,
+  a_caminho  INTEGER NOT NULL DEFAULT 0,
+  diferencas INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS ix_conciliacao_tipo ON conciliacao (tipo, id);
+CREATE TABLE IF NOT EXISTS conciliacao_item (
+  conciliacao_id INTEGER NOT NULL REFERENCES conciliacao (id) ON DELETE CASCADE,
+  codigo     TEXT NOT NULL,
+  entidade   TEXT NOT NULL,
+  chave      TEXT NOT NULL,
+  numero     TEXT,
+  detalhe    TEXT NOT NULL,
+  no_erp     REAL,
+  no_wms     REAL,
+  visto_desde INTEGER NOT NULL,
+  PRIMARY KEY (conciliacao_id, codigo, entidade, chave)
+);
+
 -- Auditoria de toda ação manual (reprocessar, descartar).
 CREATE TABLE IF NOT EXISTS operacao_manual (
   id        INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -280,6 +324,24 @@ const ANTERIOR_ABERTA = `EXISTS (
    WHERE o.entidade = m.entidade AND o.chave = m.chave AND o.id < m.id
      AND o.estado NOT IN ('ENVIADO','DESCARTADO')
      AND NOT (m.operacao = 'cancelar' AND o.estado = 'QUARENTENA'))`;
+
+export interface DiferencaConciliacao {
+  codigo: string;
+  entidade: Entidade;
+  chave: string;
+  numero?: string | null;
+  detalhe: string;
+  noErp?: number | null;
+  noWms?: number | null;
+}
+
+/** Origem do cancelamento que troca a versão do documento: o conector cancela e envia a nova. */
+export const ORIGEM_SUBSTITUICAO = 'substituicao';
+/** Idem, quando o que mudou foi o cabeçalho (cliente, tipo ou rota). */
+export const ORIGEM_SUBSTITUICAO_CABECALHO = 'substituicao-cabecalho';
+
+/** A pessoa pediu para não esperar o prazo depois da recusa. */
+export const NOVA_TENTATIVA_PEDIDA = 'NOVA_TENTATIVA_PEDIDA';
 
 export class Fila {
   readonly db: DatabaseSync;
@@ -331,8 +393,10 @@ export class Fila {
     }
     this.transacao(() => {
       this.db.exec(DDL);
-      const existentes = new Set((this.db.prepare(`PRAGMA table_info(mensagem)`).all() as { name: string }[]).map((c) => c.name));
-      for (const [nome, tipo] of COLUNAS_V4) if (!existentes.has(nome)) this.db.exec(`ALTER TABLE mensagem ADD COLUMN ${nome} ${tipo}`);
+      for (const [tabela, colunas] of [['mensagem', COLUNAS_V4], ['pendencia', COLUNAS_PENDENCIA]] as const) {
+        const existentes = new Set((this.db.prepare(`PRAGMA table_info(${tabela})`).all() as { name: string }[]).map((c) => c.name));
+        for (const [nome, tipo] of colunas) if (!existentes.has(nome)) this.db.exec(`ALTER TABLE ${tabela} ADD COLUMN ${nome} ${tipo}`);
+      }
       this.db.prepare(`INSERT INTO meta (chave, valor) VALUES ('schema_versao', ?) ON CONFLICT (chave) DO UPDATE SET valor = excluded.valor`).run(String(SCHEMA_VERSAO));
     });
   }
@@ -468,6 +532,10 @@ export class Fila {
           WHERE entidade = ? AND operacao = 'upsert' AND estado NOT IN ('ENVIADO','DESCARTADO')`,
       )
       .all(entidade) as never;
+  }
+
+  agora(): number {
+    return this.relogio();
   }
 
   registroDe(entidade: Entidade, chave: string): { hash: string; id_logitrack: string | null; cancelado_em: number | null } | undefined {
@@ -608,7 +676,7 @@ export class Fila {
         return Number(descartadas.changes) > 0 || !reg ? 'descartado' : 'sem_mudanca';
       }
 
-      const payload = { motivo: e.motivo ?? 'Cancelado no Winthor', solicitado_por: 'conector-winthor' };
+      const payload = { motivo: e.motivo ?? 'Cancelado no Winthor', solicitado_por: 'conector-winthor', ...(e.dados ?? {}) };
       this.sql(
           `INSERT INTO mensagem (entidade, chave, codigo_erp, operacao, payload, hash, prioridade, estado,
                                  origem, criado_em, atualizado_em)
@@ -779,6 +847,9 @@ export class Fila {
           )
           .run(m.entidade, m.chave, m.codigo_erp, m.hash, r.idLogitrack ?? null, r.statusResposta, r.requestId, agora);
       } else {
+        // Conferência, marcação e pendências da versão cancelada não valem mais.
+        this.sql(`UPDATE mensagem SET pos_pendente = 0 WHERE entidade = ? AND chave = ? AND id < ? AND pos_pendente <> 0`).run(m.entidade, m.chave, m.id);
+        this.resolverPendencia(m.entidade, m.chave);
         // Versões antigas paradas em quarentena ficaram obsoletas com o cancelamento.
         this.sql(
             `UPDATE mensagem SET estado = 'DESCARTADO', erro_codigo = 'SUBSTITUIDO_POR_CANCELAMENTO', atualizado_em = ?
@@ -916,6 +987,11 @@ export class Fila {
       .all(this.relogio(), limite).map((l) => this.aberta(l));
   }
 
+  /** O documento ficou marcado como importado no ERP. */
+  registrarMarcado(id: number): void {
+    this.sql(`UPDATE mensagem SET marcado_em = COALESCE(marcado_em, ?) WHERE id = ?`).run(this.relogio(), id);
+  }
+
   marcarPosOk(id: number): void {
     this.sql(`UPDATE mensagem SET pos_pendente = 0, pos_erro = NULL, atualizado_em = ? WHERE id = ?`).run(this.relogio(), id);
   }
@@ -986,7 +1062,8 @@ export class Fila {
            JOIN mensagem m ON m.id = (SELECT MAX(x.id) FROM mensagem x WHERE x.entidade = r.entidade AND x.chave = r.chave
                                         AND x.operacao = 'upsert' AND x.estado = 'ENVIADO')
           WHERE r.entidade = ? AND r.cancelado_em IS NULL
-            AND NOT EXISTS (SELECT 1 FROM acompanhamento a WHERE a.entidade = r.entidade AND a.chave = r.chave)
+            AND NOT EXISTS (SELECT 1 FROM acompanhamento a WHERE a.entidade = r.entidade AND a.chave = r.chave
+                             AND a.hash = r.hash AND (a.encerrado_em IS NULL OR a.encerrado_em >= r.enviado_em))
           LIMIT ?`,
       )
       .all(entidade, limite) as { chave: string; hash: string; payload: string }[];
@@ -999,8 +1076,7 @@ export class Fila {
         `INSERT INTO acompanhamento (entidade, chave, origem, numero, payload, hash, assinatura, desde)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT (entidade, chave) DO UPDATE SET payload = excluded.payload, hash = excluded.hash,
-           assinatura = COALESCE(excluded.assinatura, acompanhamento.assinatura), encerrado_em = NULL, motivo_fim = NULL,
-           ausente_ciclos = 0`,
+           assinatura = excluded.assinatura, encerrado_em = NULL, motivo_fim = NULL, ausente_ciclos = 0, desde = excluded.desde`,
       )
       .run(a.entidade, a.chave, a.origem, a.numero, this.cifra.cifrar(JSON.stringify(a.payload)), a.hash, a.assinatura ?? null, agora);
   }
@@ -1042,9 +1118,50 @@ export class Fila {
     }
   }
 
+  /**
+   * O próprio conector mudou o documento no ERP (ex.: corte feito no WMS e gravado no pedido):
+   * o que o WMS tem passa a ser este conteúdo, e a mudança não é confundida com uma do cliente.
+   */
+  adotarConteudo(entidade: Entidade, chave: string, payload: unknown): void {
+    this.sql(`UPDATE acompanhamento SET payload = ?, assinatura = NULL WHERE entidade = ? AND chave = ? AND encerrado_em IS NULL`)
+      .run(this.cifra.cifrar(JSON.stringify(payload)), entidade, chave);
+  }
+
+  /** Último cancelamento pedido para trocar a versão do documento no WMS (ver ORIGEM_SUBSTITUICAO). */
+  ultimaSubstituicao(entidade: Entidade, chave: string): Mensagem | undefined {
+    const l = this.sql(`SELECT * FROM mensagem WHERE entidade = ? AND chave = ? AND operacao = 'cancelar' AND origem IN (?, ?) ORDER BY id DESC LIMIT 1`)
+      .get(entidade, chave, ORIGEM_SUBSTITUICAO, ORIGEM_SUBSTITUICAO_CABECALHO);
+    return l ? this.aberta(l) : undefined;
+  }
+
+  /** Acompanhados que o WMS já cancelou e ainda não receberam a versão nova. */
+  aguardandoReenvio(entidade: Entidade): Set<string> {
+    return new Set((this.sql(
+        `SELECT a.chave FROM acompanhamento a JOIN registro r ON r.entidade = a.entidade AND r.chave = a.chave
+          WHERE a.entidade = ? AND a.encerrado_em IS NULL AND r.cancelado_em IS NOT NULL`,
+      ).all(entidade) as { chave: string }[]).map((l) => l.chave));
+  }
+
   encerrarAcompanhamento(entidade: Entidade, chave: string, motivo: string): void {
     this.sql(`UPDATE acompanhamento SET encerrado_em = ?, motivo_fim = ? WHERE entidade = ? AND chave = ? AND encerrado_em IS NULL`)
       .run(this.relogio(), motivo, entidade, chave);
+  }
+
+  /** Pedido faturado que voltou a ficar aberto (a nota foi cancelada). */
+  reabrirAcompanhamento(entidade: Entidade, chave: string): void {
+    this.sql(`UPDATE acompanhamento SET encerrado_em = NULL, motivo_fim = NULL, ausente_ciclos = 0, desde = ? WHERE entidade = ? AND chave = ? AND encerrado_em IS NOT NULL`)
+      .run(this.relogio(), entidade, chave);
+  }
+
+  /** O WMS cancelou o documento por conta própria (nota cancelada). Se o pedido voltar a valer, é reenviado. */
+  canceladoPeloWms(entidade: Entidade, chave: string): void {
+    this.sql(`UPDATE registro SET cancelado_em = ? WHERE entidade = ? AND chave = ? AND cancelado_em IS NULL`).run(this.relogio(), entidade, chave);
+    this.reabrirAcompanhamento(entidade, chave);
+  }
+
+  /** Notas de um pedido (o pedido fica em `parceiro`). */
+  notasDoPedido(pedido: string): { chave: string; numero: string | null }[] {
+    return this.sql(`SELECT chave, numero FROM documento WHERE entidade = 'nota_saida' AND parceiro = ?`).all(pedido) as { chave: string; numero: string | null }[];
   }
 
   /** Encerra acompanhamentos antigos (ex.: NF 30 dias depois). */
@@ -1067,13 +1184,15 @@ export class Fila {
 
   registrarPendencia(p: { entidade: Entidade; chave: string; codigo: string; mensagem: string }): 'nova' | 'existente' {
     const agora = this.relogio();
-    const antes = this.sql(`SELECT resolvido_em FROM pendencia WHERE entidade = ? AND chave = ? AND codigo = ?`)
-      .get(p.entidade, p.chave, p.codigo) as { resolvido_em: number | null } | undefined;
+    const antes = this.sql(`SELECT resolvido_em, resolvido_por, mensagem FROM pendencia WHERE entidade = ? AND chave = ? AND codigo = ?`)
+      .get(p.entidade, p.chave, p.codigo) as { resolvido_em: number | null; resolvido_por: string | null; mensagem: string } | undefined;
+    // Alguém conferiu e deu por resolvida: só volta se a situação mudar.
+    if (antes?.resolvido_por && antes.mensagem === p.mensagem.slice(0, 1900)) return 'existente';
     this.sql(
         `INSERT INTO pendencia (entidade, chave, codigo, mensagem, criado_em, atualizado_em)
          VALUES (?, ?, ?, ?, ?, ?)
          ON CONFLICT (entidade, chave, codigo) DO UPDATE SET mensagem = excluded.mensagem, atualizado_em = excluded.atualizado_em,
-           resolvido_em = NULL, criado_em = CASE WHEN pendencia.resolvido_em IS NULL THEN pendencia.criado_em ELSE excluded.criado_em END`,
+           resolvido_em = NULL, resolvido_por = NULL, resolvido_motivo = NULL, criado_em = CASE WHEN pendencia.resolvido_em IS NULL THEN pendencia.criado_em ELSE excluded.criado_em END`,
       )
       .run(p.entidade, p.chave, p.codigo, p.mensagem.slice(0, 1900), agora, agora);
     return antes && antes.resolvido_em === null ? 'existente' : 'nova';
@@ -1085,6 +1204,108 @@ export class Fila {
       ? this.sql(`UPDATE pendencia SET resolvido_em = ? WHERE entidade = ? AND chave = ? AND codigo = ? AND resolvido_em IS NULL`).run(agora, entidade, chave, codigo)
       : this.sql(`UPDATE pendencia SET resolvido_em = ? WHERE entidade = ? AND chave = ? AND resolvido_em IS NULL`).run(agora, entidade, chave);
     return Number(r.changes);
+  }
+
+  /** Uma pessoa conferiu e deu por resolvida. */
+  resolverPendenciaPor(p: { entidade: string; chave: string; codigo: string; usuario: string; motivo: string }): boolean {
+    const agora = this.relogio();
+    return this.transacao(() => {
+      const n = Number(this.sql(`UPDATE pendencia SET resolvido_em = ?, resolvido_por = ?, resolvido_motivo = ? WHERE entidade = ? AND chave = ? AND codigo = ? AND resolvido_em IS NULL`)
+        .run(agora, p.usuario, p.motivo.slice(0, 500), p.entidade, p.chave, p.codigo).changes);
+      if (n) this.registrarOperacao(p.usuario, 'resolver-pendencia', { entidade: p.entidade, chave: p.chave, codigo: p.codigo, motivo: p.motivo.slice(0, 500) }, n);
+      return n > 0;
+    });
+  }
+
+  /**
+   * "Tentar de novo" da tela, para um documento: o que foi recusado volta para a fila, a
+   * conferência parada é refeita e a troca de versão recusada não espera os 30 minutos.
+   */
+  tentarDeNovo(entidade: Entidade, chave: string, usuario: string): number {
+    this.filaMudou = true;
+    const agora = this.relogio();
+    return this.transacao(() => {
+      const recusados = this.sql(
+          `UPDATE mensagem SET estado = 'PENDENTE', tentativas = 0, geracao = geracao + 1, proxima_tentativa_em = 0, primeira_falha_em = NULL,
+                  falhas_no_ar = 0, ultima_falha_em = NULL, aguardando_desde = NULL, atualizado_em = ? WHERE entidade = ? AND chave = ? AND estado = 'QUARENTENA'`,
+        ).run(agora, entidade, chave);
+      const pos = this.sql(`UPDATE mensagem SET pos_pendente = 1, pos_tentativas = 0, pos_proxima_em = 0, atualizado_em = ? WHERE entidade = ? AND chave = ? AND pos_pendente IN (1, 2)`)
+        .run(agora, entidade, chave);
+      const s = this.ultimaSubstituicao(entidade, chave);
+      if (s?.estado === 'DESCARTADO') this.sql(`UPDATE mensagem SET erro_codigo = ? WHERE id = ?`).run(NOVA_TENTATIVA_PEDIDA, s.id);
+      const n = Number(recusados.changes) + Number(pos.changes);
+      this.registrarOperacao(usuario, 'tentar-de-novo', { entidade, chave }, n);
+      return n;
+    });
+  }
+
+  /** Guarda o que a tela precisa para achar o documento (só grava quando muda). */
+  anotarDocumento(d: { entidade: Entidade; chave: string; numero?: string | null; parceiro?: string | null; itens?: number | null }): void {
+    this.sql(
+        `INSERT INTO documento (entidade, chave, numero, parceiro, itens) VALUES (?, ?, ?, ?, ?)
+         ON CONFLICT (entidade, chave) DO UPDATE SET numero = excluded.numero, parceiro = excluded.parceiro, itens = excluded.itens
+           WHERE documento.numero IS NOT excluded.numero OR documento.parceiro IS NOT excluded.parceiro OR documento.itens IS NOT excluded.itens`,
+      ).run(d.entidade, d.chave, d.numero ?? null, d.parceiro ?? null, d.itens ?? null);
+  }
+
+  // ---------------------------------------------------------------- conciliação
+
+  /** Na fila, em Pendências, em observação ou esperando reenvio: outra parte já está cuidando. */
+  emAndamento(entidade: Entidade, chave: string): boolean {
+    return (this.sql(
+      `SELECT EXISTS (SELECT 1 FROM mensagem WHERE entidade = ?1 AND chave = ?2 AND estado NOT IN ('ENVIADO', 'DESCARTADO'))
+           OR EXISTS (SELECT 1 FROM pendencia WHERE entidade = ?1 AND chave = ?2 AND resolvido_em IS NULL)
+           OR EXISTS (SELECT 1 FROM observacao WHERE entidade = ?1 AND chave = ?2)
+           OR EXISTS (SELECT 1 FROM registro r JOIN acompanhamento a ON a.entidade = r.entidade AND a.chave = r.chave
+                       WHERE r.entidade = ?1 AND r.chave = ?2 AND r.cancelado_em IS NOT NULL AND a.encerrado_em IS NULL) AS sim`,
+    ).get(entidade, chave) as { sim: number }).sim === 1;
+  }
+
+  /** Documentos que o WMS aceitou desde o instante e que o conector não cancelou. */
+  aceitosDesde(entidade: Entidade, desde: number): string[] {
+    return (this.sql(`SELECT chave FROM registro WHERE entidade = ? AND cancelado_em IS NULL AND enviado_em >= ?`).all(entidade, desde) as { chave: string }[]).map((r) => r.chave);
+  }
+
+  /** Número que a pessoa conhece (o da nota, e não o da transação). */
+  numeroDe(entidade: Entidade, chave: string): string | null {
+    return (this.sql(`SELECT numero FROM documento WHERE entidade = ? AND chave = ?`).get(entidade, chave) as { numero: string | null } | undefined)?.numero ?? null;
+  }
+
+  /** Diferenças da última comparação de cada tipo. */
+  diferencasAbertas(tipos: string[]): number {
+    return (this.sql(`SELECT tipo, diferencas FROM conciliacao WHERE id IN (SELECT MAX(id) FROM conciliacao GROUP BY tipo)`).all() as { tipo: string; diferencas: number }[])
+      .filter((c) => tipos.includes(c.tipo)).reduce((s, c) => s + c.diferencas, 0);
+  }
+
+  /** Grava o resultado inteiro de uma vez. Diferença que já existia mantém a data em que apareceu. */
+  gravarConciliacao(c: { tipo: 'documentos' | 'estoque'; inicio: number; desde: number | null; conferidos: number; aCaminho: number; itens: DiferencaConciliacao[] }): number {
+    const agora = this.relogio();
+    return this.transacao(() => {
+      const anterior = (this.sql(`SELECT MAX(id) AS id FROM conciliacao WHERE tipo = ?`).get(c.tipo) as { id: number | null }).id;
+      const id = Number(this.sql(`INSERT INTO conciliacao (tipo, inicio, fim, desde, conferidos, a_caminho, diferencas) VALUES (?, ?, ?, ?, ?, ?, ?)`)
+        .run(c.tipo, c.inicio, agora, c.desde, c.conferidos, c.aCaminho, c.itens.length).lastInsertRowid);
+      const ins = this.sql(
+        `INSERT INTO conciliacao_item (conciliacao_id, codigo, entidade, chave, numero, detalhe, no_erp, no_wms, visto_desde)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, COALESCE((SELECT visto_desde FROM conciliacao_item WHERE conciliacao_id = ? AND codigo = ? AND entidade = ? AND chave = ?), ?))`);
+      for (const i of c.itens) ins.run(id, i.codigo, i.entidade, i.chave, i.numero ?? null, i.detalhe, i.noErp ?? null, i.noWms ?? null, anterior, i.codigo, i.entidade, i.chave, agora);
+      this.sql(`DELETE FROM conciliacao WHERE tipo = ? AND id NOT IN (SELECT id FROM conciliacao WHERE tipo = ? ORDER BY id DESC LIMIT 30)`).run(c.tipo, c.tipo);
+      return id;
+    });
+  }
+
+  /** Mensagens de um registro, da mais nova para a mais antiga. */
+  mensagensDe(entidade: Entidade, chave: string, limite: number): Mensagem[] {
+    return this.sql(`SELECT * FROM mensagem WHERE entidade = ? AND chave = ? ORDER BY id DESC LIMIT ?`).all(entidade, chave, limite).map((l) => this.aberta(l));
+  }
+
+  /** Conteúdo mais novo do documento: o que está na fila, o aceito ou o acompanhado. */
+  ultimoConteudo(entidade: Entidade, chave: string): Record<string, unknown> | undefined {
+    const l = this.sql(`SELECT payload FROM mensagem WHERE entidade = ? AND chave = ? AND operacao = 'upsert' ORDER BY id DESC LIMIT 1`).get(entidade, chave) as { payload: string } | undefined;
+    try {
+      return l ? this.json(l.payload) : this.listarAcompanhamentoDe(entidade, chave)?.payload;
+    } catch {
+      return undefined;
+    }
   }
 
   listarPendencias(f: { entidade?: string; codigo?: string; limite?: number } = {}): {

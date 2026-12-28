@@ -115,11 +115,11 @@ export class SimulacaoTransporte implements Transporte {
     if (req.metodo === 'GET') {
       return this.resposta(200, { success: true, data: { status: 'ok', simulacao: true } }, inicio);
     }
-    this.seq++;
-    const nomeBase = req.caminho.replace(/^\//, '').replace(/[^a-zA-Z0-9_-]+/g, '_');
-    const arquivo = join(this.pasta, `${new Date().toISOString().replace(/[:.]/g, '-')}-${String(this.seq).padStart(6, '0')}-${nomeBase}.json`);
-    const cab = { ...(req.cabecalhos ?? {}) };
-    writeFileSync(arquivo, JSON.stringify({ metodo: req.metodo, caminho: req.caminho, cabecalhos: cab, corpo: req.corpo }, null, 2), 'utf8');
+    if (/\/notas-fiscais/.test(req.caminho)) {
+      this.gravar(req);
+      return this.resposta(200, { success: true, data: { status: 'created', id: `simulado-${randomUUID()}` } }, inicio);
+    }
+    this.gravar(req);
 
     if (/\/cancel$/.test(req.caminho.split('?')[0] ?? '')) {
       return this.resposta(200, { success: true, data: { status: 'cancelled', simulacao: true } }, inicio);
@@ -145,6 +145,14 @@ export class SimulacaoTransporte implements Transporte {
       },
       inicio,
     );
+  }
+
+  private gravar(req: RequisicaoHttp): void {
+    this.seq++;
+    const nomeBase = req.caminho.replace(/^\//, '').replace(/[^a-zA-Z0-9_-]+/g, '_');
+    const arquivo = join(this.pasta, `${new Date().toISOString().replace(/[:.]/g, '-')}-${String(this.seq).padStart(6, '0')}-${nomeBase}.json`);
+    const cab = { ...(req.cabecalhos ?? {}) };
+    writeFileSync(arquivo, JSON.stringify({ metodo: req.metodo, caminho: req.caminho, cabecalhos: cab, corpo: req.corpo }, null, 2), 'utf8');
   }
 
   private resposta(status: number, corpo: unknown, inicio: number): RespostaHttp {

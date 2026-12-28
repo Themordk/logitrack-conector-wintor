@@ -48,6 +48,10 @@ export interface ConfigConector {
   /** Interface usada pelo aplicativo, só neste computador. */
   apiLocal: { porta: number };
   cadastros: { intervaloMin: number };
+  /** Fora do horário de trabalho as rotinas podem esperar mais. HH:MM no fuso da filial. */
+  expediente: { ativo: boolean; inicio: string; fim: string; intervaloForaMin: number };
+  /** Comparação diária entre o ERP e o WMS. `horario` é HH:MM no fuso da filial. */
+  conciliacao: { ativa: boolean; horario: string; dias: number; estoque: boolean };
   log: {
     pasta: string;
     nivel: 'debug' | 'info' | 'warn' | 'error';
@@ -63,11 +67,18 @@ export interface ConfigConector {
     pedidos: boolean;
     requisicoes: boolean;
     nfEntrada: boolean;
+    /** Avisar o WMS da nota fiscal do pedido faturado. */
+    notaSaida: boolean;
+    /** Nota cancelada com o pedido ainda aberto: espera o novo faturamento antes de avisar o WMS. */
+    segurarNotaCancelada: boolean;
     /** Grava LOCALIZACAOPEDIDO = 'WMS' no Winthor depois da conferência com o WMS. */
     marcarPedidos: boolean;
+    /** Pedido alterado no Winthor depois de ir ao WMS: cancela lá e envia de novo. Falso = só avisa. */
+    reenviarAlterados: boolean;
     intervaloPedidosSeg: number;
     intervaloSituacaoSeg: number;
     intervaloNfSeg: number;
+    intervaloNotaSaidaSeg: number;
     /** Nota nova só é enviada depois de vir igual em duas leituras com este intervalo entre elas. */
     estabilidadeNfSeg: number;
     /** NF de entrada: lê as que entraram nos últimos N dias (cobre lançamento retroativo). */
@@ -116,6 +127,8 @@ export function validarConfig(bruto: Json, pastaBase: string, caminhoArquivo = '
   const cop = obj(bruto.copias);
   const loc = obj(bruto.apiLocal);
   const cad = obj(bruto.cadastros);
+  const con = obj(bruto.conciliacao);
+  const exp = obj(bruto.expediente);
 
   const texto = (v: unknown, nome: string, padrao?: string): string => {
     if (typeof v === 'string' && v.trim() !== '') return v.trim();
@@ -157,6 +170,14 @@ export function validarConfig(bruto: Json, pastaBase: string, caminhoArquivo = '
   const nivel = texto(log.nivel, 'log.nivel', 'info');
   if (!['debug', 'info', 'warn', 'error'].includes(nivel)) problemas.push('"log.nivel" deve ser debug, info, warn ou error.');
 
+  const horario = texto(con.horario, 'conciliacao.horario', '03:00');
+  if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(horario)) problemas.push('O horário da conciliação deve ser HH:MM, por exemplo 03:00.');
+
+  const inicioExp = texto(exp.inicio, 'expediente.inicio', '06:00');
+  const fimExp = texto(exp.fim, 'expediente.fim', '20:00');
+  if (![inicioExp, fimExp].every((h) => /^([01]\d|2[0-3]):[0-5]\d$/.test(h))) problemas.push('O horário de trabalho deve ser HH:MM, por exemplo 06:00.');
+  else if (inicioExp === fimExp) problemas.push('O início e o fim do horário de trabalho não podem ser iguais.');
+
   const cfg: ConfigConector = {
     pastaBase,
     caminhoArquivo,
@@ -188,6 +209,8 @@ export function validarConfig(bruto: Json, pastaBase: string, caminhoArquivo = '
     },
     copias: { pasta: caminhoRel(cop.pasta, 'copias.pasta', 'copias'), manter: numero(cop.manter, 'copias.manter', 7, 1, 60) },
     apiLocal: { porta: numero(loc.porta, 'apiLocal.porta', PORTA_API_LOCAL, 1024, 65535) },
+    expediente: { ativo: exp.ativo === true, inicio: inicioExp, fim: fimExp, intervaloForaMin: numero(exp.intervaloForaMin, 'expediente.intervaloForaMin', 15, 1, 240) },
+    conciliacao: { ativa: con.ativa !== false, horario, dias: numero(con.dias, 'conciliacao.dias', 3, 1, 30), estoque: con.estoque === true },
     cadastros: { intervaloMin: numero(cad.intervaloMin, 'cadastros.intervaloMin', 15, 5, 1440) },
     log: {
       pasta: caminhoRel(log.pasta, 'log.pasta', 'logs'),
@@ -202,10 +225,14 @@ export function validarConfig(bruto: Json, pastaBase: string, caminhoArquivo = '
       pedidos: mov.pedidos !== false,
       requisicoes: mov.requisicoes !== false,
       nfEntrada: mov.nfEntrada !== false,
+      notaSaida: mov.notaSaida !== false,
+      segurarNotaCancelada: mov.segurarNotaCancelada !== false,
       marcarPedidos: mov.marcarPedidos !== false,
+      reenviarAlterados: mov.reenviarAlterados !== false,
       intervaloPedidosSeg: numero(mov.intervaloPedidosSeg, 'movimentos.intervaloPedidosSeg', 60, 15, 3600),
       intervaloSituacaoSeg: numero(mov.intervaloSituacaoSeg, 'movimentos.intervaloSituacaoSeg', 120, 30, 3600),
       intervaloNfSeg: numero(mov.intervaloNfSeg, 'movimentos.intervaloNfSeg', 120, 30, 3600),
+      intervaloNotaSaidaSeg: numero(mov.intervaloNotaSaidaSeg, 'movimentos.intervaloNotaSaidaSeg', 120, 30, 3600),
       estabilidadeNfSeg: numero(mov.estabilidadeNfSeg, 'movimentos.estabilidadeNfSeg', 120, 0, 3600),
       janelaNfDias: numero(mov.janelaNfDias, 'movimentos.janelaNfDias', 7, 1, 60),
       acompanhamentoNfDias: numero(mov.acompanhamentoNfDias, 'movimentos.acompanhamentoNfDias', 30, 1, 180),
