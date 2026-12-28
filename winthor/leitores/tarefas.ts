@@ -6,6 +6,7 @@ import { exigirViews } from '../conferencia-views.js';
 import type { FonteDados } from '../oracle/fonte.js';
 import { lerCadastros } from './cadastros.js';
 import { lerNotasSaida } from './nota-saida.js';
+import { garantirReconstrucao } from './reconstrucao.js';
 import { acompanharPedidos, lerNfEntrada, lerPedidos } from './movimentos.js';
 
 type Tarefa = TarefaErp<FonteDados>;
@@ -73,12 +74,15 @@ export function tarefasMovimentos(cfg: ConfigConector): Tarefa[] {
     fila: ctx.fila, oracle: ctx.oracle, log: ctx.log, cfg: ctx.cfg, origem: 'servico',
     anteciparCadastros: () => ctx.anteciparTarefa('cadastros'),
   });
+  // Fila nova: primeiro pergunta ao WMS o que já está lá.
+  const antes = (ctx: Contexto) => garantirReconstrucao({ fila: ctx.fila, oracle: ctx.oracle, log: ctx.log, cfg: ctx.cfg, transporte: ctx.transporte, parando: ctx.parando, exigirViews: (...nomes) => exigir(ctx, ...nomes) });
   const tarefas: Tarefa[] = [];
   if (m.pedidos || m.requisicoes) {
     tarefas.push({
       nome: 'pedidos', titulo: 'Pedidos e requisições', intervaloMs: m.intervaloPedidosSeg * 1000,
       async executar(ctx) {
         await exigir(ctx, 'PEDIDOS', 'PEDIDOS_ITEM');
+        await antes(ctx);
         await lerPedidos(contexto(ctx));
       },
     });
@@ -86,6 +90,7 @@ export function tarefasMovimentos(cfg: ConfigConector): Tarefa[] {
       nome: 'situacao-pedidos', titulo: 'Cancelamento e mudança de pedidos', intervaloMs: m.intervaloSituacaoSeg * 1000,
       async executar(ctx) {
         await exigir(ctx, 'PEDIDOS_SITUACAO', 'PEDIDOS_ITEM', 'PEDIDOS_TODOS');
+        await antes(ctx);
         await acompanharPedidos(contexto(ctx));
       },
     });
@@ -95,6 +100,7 @@ export function tarefasMovimentos(cfg: ConfigConector): Tarefa[] {
       nome: 'nf-entrada', titulo: 'Notas de entrada', intervaloMs: m.intervaloNfSeg * 1000,
       async executar(ctx) {
         await exigir(ctx, 'NFENT', 'NFENT_ITEM');
+        await antes(ctx);
         const c = await lerNfEntrada(contexto(ctx));
         // A segunda leitura de uma nota nova não espera um intervalo longo escolhido pelo cliente.
         const espera = m.estabilidadeNfSeg * 1000 + 1_000;
@@ -107,6 +113,7 @@ export function tarefasMovimentos(cfg: ConfigConector): Tarefa[] {
       nome: 'nota-saida', titulo: 'Notas de saída', intervaloMs: m.intervaloNotaSaidaSeg * 1000,
       async executar(ctx) {
         await exigir(ctx, 'NFSAIDA', 'PEDIDOS_SITUACAO');
+        await antes(ctx);
         await lerNotasSaida(contexto(ctx));
       },
     });

@@ -12,11 +12,12 @@ const rotina = (nome: string, titulo: string, intervaloMs: number, haMs: number,
 
 const base: StatusGeral = {
   indicador: { nivel: 'atencao', titulo: 'Com pendências', detalhe: '29 registros precisam de atenção.' },
-  servico: 'rodando', erro: null, versaoApp: '0.7.0', computador: 'SRV-INTEGRACAO',
+  servico: 'rodando', erro: null, versaoApp: '0.8.0', computador: 'SRV-INTEGRACAO',
   conector: {
-    versao: '0.7.0', fase: 'rodando', mensagem: '', computador: 'SRV-INTEGRACAO', ambiente: 'homologacao', modo: 'normal', configuracao: '', filial: '1', movimentosAtivos: true,
+    versao: '0.8.0', fase: 'rodando', mensagem: '', computador: 'SRV-INTEGRACAO', ambiente: 'homologacao', modo: 'normal', configuracao: '', filial: '1', movimentosAtivos: true,
     oracle: { conectado: true, versao: '19.18.0.0.0', erro: null, desde: agora - 300 * min },
     wms: { conectado: true, chaveRecusada: false, pausadoPorFalha: false },
+    vinculo: { situacao: 'ativo', codigo: null, mensagem: null, outroComputador: null, desde: agora - 300 * min, ultimoSinalEm: agora - 2 * min, versaoNova: '0.8.1' },
     fila: { aguardando: 4, emQuarentena: 26, pendencias: 3, conferenciasPendentes: 1, notasEmObservacao: 2, maisAntigaMs: 40_000 },
     hoje: { enviados: 1284, conferidos: 212, documentos: 213, documentosConferidos: 212, ultimoEnvioEm: agora - 20_000 },
     rotinas: [
@@ -43,6 +44,10 @@ function cenario(): StatusGeral {
     case 'erro': return {
       ...base, indicador: { nivel: 'erro', titulo: 'Sem o Winthor', detalhe: '' },
       conector: { ...c, oracle: { conectado: false, versao: null, erro: 'Servidor Oracle não respondeu na porta informada (listener desligado ou firewall).', desde: agora - 12 * min }, fila: { ...c.fila!, pendencias: 0, emQuarentena: 0 } },
+    };
+    case 'outro': return {
+      ...base, indicador: { nivel: 'erro', titulo: 'Outro computador', detalhe: '' },
+      conector: { ...c, wms: { ...c.wms!, conectado: false }, vinculo: { ...c.vinculo!, situacao: 'recusado', codigo: 'INSTALACAO_SUBSTITUIDA', outroComputador: 'SRV-NOVO' } },
     };
     case 'bom': return { ...base, indicador: { nivel: 'ok', titulo: 'Funcionando', detalhe: '' }, conector: { ...c, ambiente: 'producao', fila: { ...c.fila!, aguardando: 0, pendencias: 0, emQuarentena: 0, notasEmObservacao: 0 }, diferencas: 0 } };
     default: return base;
@@ -195,7 +200,7 @@ export async function simular(comando: string, args?: Record<string, unknown>): 
     await new Promise((r) => setTimeout(r, 900));
     const ok = (grupo: string, item: string, detalhe: string) => ({ grupo, item, situacao: 'OK' as const, detalhe });
     return { ok: true, itens: [
-      ok('Máquina', 'Versão do conector', '0.7.0 · ambiente homologacao · modo normal'), { grupo: 'Máquina', item: 'Espaço em disco', situacao: 'AVISO', detalhe: '6.2 GB livres (recomendado: 10 GB)' }, ok('Máquina', 'Fila local', '14 pendentes · 26 em quarentena'),
+      ok('Máquina', 'Versão do conector', '0.8.0 · ambiente homologacao · modo normal'), { grupo: 'Máquina', item: 'Espaço em disco', situacao: 'AVISO', detalhe: '6.2 GB livres (recomendado: 10 GB)' }, ok('Máquina', 'Fila local', '14 pendentes · 26 em quarentena'),
       ok('Oracle', 'Conexão', 'srv-erp:1521/WINT · Oracle 19.18'), ok('Oracle', 'Permissão para marcar pedido (PCPEDC)', 'Permitido'),
       { grupo: 'Views', item: 'Versão das views', situacao: 'AVISO', detalhe: 'As views são da versão 1.2 e este conector pede a 1.3. Peça para aplicar os scripts 02 e 04 de novo.' },
       ...Array.from({ length: 13 }, (_, i) => ok('Views', `View ${i + 1}`, 'Completa')), { grupo: 'Views', item: 'WMS_CLT_NFSAIDA', situacao: 'FALHA', detalhe: 'View não encontrada em WINTHOR, ou o usuário do conector não tem permissão de leitura nela. Aplique o script 02_views_wms_clt.sql.' },

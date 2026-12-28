@@ -20,6 +20,9 @@ import { aplicarFuso } from './fuso.js';
 import { criarLogger, type Logger } from './log.js';
 import { adquirirTrava } from './trava.js';
 import { VERSAO_CONECTOR } from './versao.js';
+import { Vinculo, type AcaoPedida, type EstadoVinculo, type OpcoesVinculo, type ResultadoAcao } from './vinculo.js';
+import { statfsSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 
 /** Uma leitura periódica do ERP. */
 export interface Tarefa<F extends FonteErp = FonteErp> {
@@ -82,8 +85,12 @@ export interface Conector<F extends FonteErp = FonteErp> {
   /** Comandos avulsos (cargas) que abriram o Oracle por conta própria emprestam a conexão. */
   definirOracle(fonte: F): void;
   rotinas(): SituacaoRotina[];
-  /** Roda agora. 'sem_oracle' e 'rodando' = não disparou. */
-  rodarRotina(nome: string): 'ok' | 'inexistente' | 'sem_oracle' | 'rodando';
+  /** Roda agora. Só 'ok' disparou. */
+  rodarRotina(nome: string): 'ok' | 'inexistente' | 'sem_oracle' | 'rodando' | 'bloqueado';
+  /** Ligação deste computador com o WMS. */
+  vinculo(): EstadoVinculo;
+  /** Uma pessoa salvou a configuração: na próxima partida este computador se registra de novo. */
+  esquecerRegistro(): void;
   pausarRotina(nome: string, pausar: boolean): boolean;
   copiarFila(): string;
   iniciar(): void;
@@ -109,6 +116,11 @@ export interface OpcoesMontagem<F extends FonteErp = FonteErp> {
   /** Traduz o erro do banco para uma orientação. */
   explicarErro?: (mensagem: string) => string;
   intervaloReconexaoOracleMs?: number;
+  /** Versão do que o ERP oferece ao conector (views), para o sinal. */
+  lerVersaoErp?: (fonte: F) => Promise<{ versao_views: string | null; versao_views_pedida: string }>;
+  /** Ações a distância que dependem do ERP. Rodar uma leitura já é daqui. */
+  acoesADistancia?: Partial<Record<AcaoPedida['tipo'], (a: AcaoPedida, c: Conector<F>) => Promise<ResultadoAcao>>>;
+  esperaVinculoMs?: OpcoesVinculo['esperaMs'];
   intervaloHorariosMs?: number;
 }
 
@@ -155,11 +167,9 @@ export function montarConector<F extends FonteErp>(cfg: ConfigConector, op: Opco
   }
   const fila = aberta.fila;
   const explicar = op.explicarErro ?? ((m: string) => m);
-  const transporte: Transporte =
-    cfg.modo === 'simulacao'
-      ? new SimulacaoTransporte(cfg.simulacao.pastaSaida)
-      : new HttpTransporte(cfg.api.urlBase, segredos.apiKey, cfg.api.timeoutMs, cfg.api.proxy);
-  const despachante = new Despachante({ fila, transporte, log, concorrencia: cfg.api.concorrencia, timeoutMs: cfg.api.timeoutMs });
+  const http = cfg.modo === 'simulacao' ? null : new HttpTransporte(cfg.api.urlBase, segredos.apiKey, cfg.api.timeoutMs, cfg.api.proxy);
+  const transporte: Transporte = http ?? new SimulacaoTransporte(cfg.simulacao.pastaSaida);
+  const despachante = new Despachante({ fila, transporte, log, concorrencia: cfg.api.concorrencia, timeoutMs: cfg.api.timeoutMs, aoRecusarInstalacao: () => vinculo?.conferir() });
   const intervaloReconexao = op.intervaloReconexaoOracleMs ?? 60_000;
 
   let oracle: F | null = null;
@@ -214,7 +224,9 @@ export function montarConector<F extends FonteErp>(cfg: ConfigConector, op: Opco
     ...ultimaDe(t),
   }]));
 
-  const disparar = (r: Rotina, manual = false): 'ok' | 'sem_oracle' | 'rodando' => {
+  const disparar = (r: Rotina, manual = false): 'ok' | 'sem_oracle' | 'rodando' | 'bloqueado' => {
+    // Outro computador assumiu o conector desta empresa: este não lê nem envia.
+    if (despachante.suspenso) return 'bloqueado';
     // A mesma rotina nunca roda duas vezes ao mesmo tempo: a leitura demorada só atrasa a seguinte.
     if (r.rodando) return 'rodando';
     if (parado || !oracle) return 'sem_oracle';
@@ -317,10 +329,61 @@ export function montarConector<F extends FonteErp>(cfg: ConfigConector, op: Opco
     }
   };
 
-  return {
+  // ---------------------------------------------------------------- ligação com o WMS
+
+  const rodarADistancia = async (a: AcaoPedida): Promise<ResultadoAcao> => {
+    const feito = op.acoesADistancia?.[a.tipo];
+    if (feito) return feito(a, eu);
+    if (a.tipo !== 'rodar_rotina') return { ok: false, detalhe: 'Este conector não aceita esse tipo de pedido.' };
+    const r = rotinas.get(a.rotina ?? '');
+    if (!r) return { ok: false, detalhe: 'Esta leitura não está ligada neste conector.' };
+    const s = disparar(r, true);
+    if (s === 'sem_oracle') return { ok: false, detalhe: 'O banco do ERP não está respondendo.' };
+    if (s === 'bloqueado') return { ok: false, detalhe: 'Este computador não está ativo no WMS.' };
+    const fim = Date.now() + 30 * 60_000;
+    while (r.rodando && !parado && Date.now() < fim) await new Promise((x) => setTimeout(x, 200));
+    if (r.rodando) return { ok: true, detalhe: `${r.titulo}: a leitura começou e ainda não terminou.` };
+    return r.erro ? { ok: false, detalhe: `${r.titulo}: ${r.erro}` } : { ok: true, detalhe: `${r.titulo}: leitura feita.` };
+  };
+
+  const lerSinal = async (): Promise<Record<string, unknown>> => {
+    const f = fila.resumo();
+    const o = { usado: op.usarOracle !== false, conectado: oracle !== null && erroOracle === null };
+    let disco: number | null = null;
+    try { const s = statfsSync(dirname(cfg.fila.arquivo)); disco = Math.round((s.bavail * s.bsize) / 1024 ** 3 * 10) / 10; } catch { /* sem medida */ }
+    const views = o.conectado && oracle && op.lerVersaoErp ? await op.lerVersaoErp(oracle).catch(() => null) : null;
+    return {
+      ambiente: cfg.ambiente, modo: cfg.modo, ...(views ?? {}),
+      ...(o.usado ? { erp: { conectado: o.conectado, ...(o.conectado ? {} : { desde: new Date(oracleDesde).toISOString() }) } } : {}),
+      fila: {
+        aguardando: f.porEstado.filter((x) => ['PENDENTE', 'AGUARDANDO_DEP', 'RETENTATIVA', 'ENVIANDO'].includes(x.estado)).reduce((s, x) => s + x.total, 0),
+        mais_antigo_min: Math.floor((f.maisAntigaPendenteMs ?? 0) / 60_000), pendencias: f.pendencias,
+      },
+      ...(disco === null ? {} : { disco_livre_gb: disco }),
+      rotinas: [...rotinas.values()].map((r) => ({ nome: r.nome, ultima_ok: r.ultimaOkEm ? new Date(r.ultimaOkEm).toISOString() : null, pausada: r.pausada })),
+    };
+  };
+
+  const vinculo = http === null ? null : new Vinculo({
+    // Junto da fila, e não dentro dela: trocar de WMS ou de filial começa outra fila, no mesmo computador.
+    arquivo: join(dirname(cfg.fila.arquivo), 'instalacao.json'),
+    transporte, log, lerSinal, executar: rodarADistancia,
+    definirInstalacao: (n) => { http.instalacao = n; },
+    aoBloquear: (sim) => {
+      const estava = despachante.suspenso;
+      despachante.suspenso = sim;
+      if (estava && !sim) for (const r of rotinas.values()) if (!r.horario) setImmediate(() => disparar(r));
+    },
+    memoria: { ler: () => fila.lerMeta('acoes_a_distancia'), gravar: (v) => fila.gravarMeta('acoes_a_distancia', v) },
+    esperaMs: op.esperaVinculoMs,
+  });
+
+  const eu: Conector<F> = {
     cfg,
     log,
     fila,
+    vinculo: () => (vinculo ? { ...vinculo.estado } : { situacao: 'desligado', codigo: null, mensagem: null, outroComputador: null, desde: oracleDesde, ultimoSinalEm: null, versaoNova: null }),
+    esquecerRegistro: () => vinculo?.esquecerRegistro(),
     filaRecuperada: aberta.recuperada,
     transporte,
     despachante,
@@ -349,6 +412,7 @@ export function montarConector<F extends FonteErp>(cfg: ConfigConector, op: Opco
     iniciar() {
       manutencao();
       timers.push(setInterval(manutencao, 3_600_000));
+      vinculo?.iniciar();
       despachante.iniciar();
       for (const r of rotinas.values()) if (!r.horario) timers.push(setInterval(() => noIntervalo(r), r.intervaloMs));
       conferirHorarios();
@@ -361,6 +425,7 @@ export function montarConector<F extends FonteErp>(cfg: ConfigConector, op: Opco
       if (timerReconexao) clearTimeout(timerReconexao);
       for (const t of timers) clearInterval(t);
       for (const t of atrasados.values()) clearTimeout(t);
+      await vinculo?.parar();
       await despachante.parar();
       await Promise.allSettled([...emExecucao]);
       await transporte.fechar().catch(() => undefined);
@@ -370,4 +435,5 @@ export function montarConector<F extends FonteErp>(cfg: ConfigConector, op: Opco
       log.info('servico.parado', {});
     },
   };
+  return eu;
 }

@@ -47,6 +47,8 @@ const USER_AGENT = `conector-logitrack-winthor/${VERSAO_CONECTOR}`;
 
 export class HttpTransporte implements Transporte {
   private readonly dispatcher: Dispatcher;
+  /** Número desta instalação no WMS, depois de registrada. */
+  instalacao: string | null = null;
 
   constructor(
     private readonly urlBase: string,
@@ -65,7 +67,7 @@ export class HttpTransporte implements Transporte {
       accept: 'application/json',
       'user-agent': USER_AGENT,
       ...(req.corpo !== undefined ? { 'content-type': 'application/json' } : {}),
-      ...(req.semChave ? {} : { 'x-api-key': this.apiKey }),
+      ...(req.semChave ? {} : { 'x-api-key': this.apiKey, ...(this.instalacao && req.metodo !== 'GET' ? { 'x-instalacao-id': this.instalacao } : {}) }),
       ...(req.cabecalhos ?? {}),
     };
     const inicio = Date.now();

@@ -14,7 +14,7 @@ export interface DocumentoNoWms {
   /** 9 cancelado, 8 cancelando, 99 excluído; os demais seguem o andamento no WMS. */
   status: number;
   /** `produto` vazio = o WMS só devolveu o id dele (nota de entrada). */
-  itens: { produto: string | null; produtoId: string; quantidade: number }[];
+  itens: { produto: string | null; produtoId: string; quantidade: number; linha: string | null }[];
   /** O WMS cortou a lista de itens: só vale o que veio. */
   parcial: boolean;
 }
@@ -92,8 +92,8 @@ export class ConsultaWms {
     const linhas = (d[entidade === 'documento_saida' ? 'documento_saida_item' : 'documento_entrada_item'] ?? []) as Record<string, unknown>[];
     const status = Number(d.status);
     return {
-      ativo: !INATIVO.has(status), status, parcial: linhas.length >= MAX_LINHAS_CONSULTA_WMS,
-      itens: linhas.map((l) => ({ produto: l.codigo_erp_produto ? String(l.codigo_erp_produto) : null, produtoId: String(l.produto_id ?? ''), quantidade: Number(l.quantidade) })),
+      ativo: !INATIVO.has(status), status, parcial: linhas.length === MAX_LINHAS_CONSULTA_WMS, // mais que isso: o WMS já lê por páginas e mandou tudo
+      itens: linhas.map((l) => ({ produto: l.codigo_erp_produto ? String(l.codigo_erp_produto) : null, produtoId: String(l.produto_id ?? ''), quantidade: Number(l.quantidade), linha: l.codigo_erp ? String(l.codigo_erp) : null })),
     };
   }
 
@@ -120,6 +120,16 @@ export class ConsultaWms {
       if (codigo) mapa.set(codigo, (mapa.get(codigo) ?? false) || !INATIVO.has(Number(l.status)));
     });
     return mapa;
+  }
+
+  /** Documentos valendo no WMS mexidos desde a data, com o código do selo dos itens (null: gravado sem selo). */
+  async documentosAtivos(entidade: EntidadeDocumento, desde: Date): Promise<{ codigo: string; id: string; selo: string | null }[]> {
+    const mapa = new Map<string, { codigo: string; id: string; selo: string | null }>();
+    await this.paginas(`${ENTIDADES[entidade].caminho}?limit=500&updated_since=${encodeURIComponent(desde.toISOString())}`, (d) => d, (l) => {
+      const codigo = String(l.codigo_erp ?? '');
+      if (codigo && !INATIVO.has(Number(l.status))) mapa.set(codigo, { codigo, id: String(l.id ?? ''), selo: typeof l.selo?.codigo === 'string' ? l.selo.codigo : null });
+    });
+    return [...mapa.values()];
   }
 
   /** Saldo físico por produto (só produtos com saldo). */

@@ -84,7 +84,9 @@ export function Suporte({ status, diagnostico, aoDiagnosticar, avisar }: {
         <SectionCard title="Este conector" flush>
           <dl className="divide-y divide-border">
             <Dado rotulo="Versão" valor={status.versaoApp === c.versao ? c.versao : `Aplicativo ${status.versaoApp}, serviço ${c.versao}`} alerta={status.versaoApp !== c.versao} />
+            {c.vinculo?.versaoNova && <Dado rotulo="Versão nova" valor={`${c.vinculo.versaoNova}, para baixar no WMS em Integração ERP, aba Conector`} />}
             <Dado rotulo="Computador" valor={status.computador} />
+            {c.vinculo?.ultimoSinalEm && <Dado rotulo="Sinal ao WMS" valor={horaOuData(c.vinculo.ultimoSinalEm)} />}
             <Dado rotulo="Banco" valor={c.oracle?.versao ? `Oracle ${c.oracle.versao}` : 'Sem conexão'} alerta={!c.oracle?.conectado} />
             <Dado rotulo="Cópia da fila" valor={c.ultimaCopiaEm ? horaOuData(c.ultimaCopiaEm) : 'Ainda não feita'} />
           </dl>

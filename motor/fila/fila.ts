@@ -1070,6 +1070,20 @@ export class Fila {
     return linhas.map((l) => ({ chave: l.chave, hash: l.hash, payload: this.json(l.payload) }));
   }
 
+  /** Já houve documento aceito pelo WMS nesta fila? */
+  temDocumentosAceitos(): boolean {
+    return this.sql(`SELECT 1 FROM registro WHERE entidade IN ('documento_saida', 'documento_entrada') LIMIT 1`).get() !== undefined;
+  }
+
+  /** Documento que está no WMS e esta fila não conhecia: passa a valer como aceito e acompanhado. */
+  adotarDocumento(d: { entidade: Entidade; chave: string; idLogitrack: string; origem: string; numero: number; payload: unknown; hash: string }): void {
+    this.emTransacao(() => {
+      const r = this.sql(`INSERT INTO registro (entidade, chave, codigo_erp, hash, id_logitrack, status_resposta, enviado_em) VALUES (?, ?, ?, ?, ?, 'reconstruido', ?) ON CONFLICT DO NOTHING`)
+        .run(d.entidade, d.chave, d.chave, d.hash, d.idLogitrack || null, this.relogio());
+      if (Number(r.changes)) this.iniciarAcompanhamento(d);
+    });
+  }
+
   iniciarAcompanhamento(a: { entidade: Entidade; chave: string; origem: string; numero: number; payload: unknown; hash: string; assinatura?: string | null }): void {
     const agora = this.relogio();
     this.sql(

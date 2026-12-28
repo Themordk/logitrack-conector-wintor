@@ -48,6 +48,7 @@ const lista: DefinicaoErro[] = [
   { codigo: 'DOCUMENTO_EXCLUIDO', mensagem: 'O documento foi excluído no WMS e não pode ser reenviado.', responsavel: 'supervisor', transitorio: false },
   { codigo: 'NOTA_RECUSADA', mensagem: 'O WMS recusou a nota fiscal de saída.', responsavel: 'cadastro_cliente', transitorio: false },
   { codigo: 'PEDIDO_DA_NOTA_AUSENTE', mensagem: 'O pedido desta nota não está no WMS.', responsavel: 'supervisor', transitorio: false },
+  { codigo: 'SELO_DIFERENTE', mensagem: 'Os itens que o WMS recebeu não conferem com os enviados, duas vezes. Nada foi gravado.', responsavel: 'suporte_logitrack', transitorio: false },
   { codigo: 'DOCUMENTO_GRANDE_DEMAIS', mensagem: 'O LogiTrack recusou o documento por ser grande demais, duas vezes. O documento inteiro não foi gravado.', responsavel: 'suporte_logitrack', transitorio: false },
   { codigo: 'CONTEUDO_ILEGIVEL', mensagem: 'O conteúdo guardado na fila deste computador não pôde ser lido. O registro volta sozinho na próxima leitura do Winthor.', responsavel: 'suporte_logitrack', transitorio: false },
   { codigo: 'VALIDACAO_LOCAL', mensagem: 'Registro bloqueado pelo conector antes do envio (dado inválido).', responsavel: 'cadastro_cliente', transitorio: false },
@@ -75,6 +76,7 @@ export function classificarErroItem(status: string, texto: string | undefined, c
   // Documentos (gravação atômica, v13+): o item do lote traz o código do erro.
   switch ((codigoGateway ?? '').toUpperCase()) {
     case 'ITEMS_INVALID': return /produto_inativo/.test(t) ? 'PRODUTO_INATIVO' : 'ITENS_INVALIDOS';
+    case 'SELO_DIFERENTE': case 'SELO_INVALIDO': return 'SELO_DIFERENTE';
     case 'DOCUMENTO_SEM_ITENS': return 'CAMPOS_OBRIGATORIOS';
     case 'DOCUMENTO_DUPLICADO': return 'DOCUMENTO_DUPLICADO';
     case 'DOCUMENTO_EXCLUIDO': return 'DOCUMENTO_EXCLUIDO';

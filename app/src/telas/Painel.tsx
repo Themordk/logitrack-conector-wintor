@@ -141,6 +141,11 @@ function situacaoOracle(c: StatusConector): SituacaoLigacao {
 function situacaoWms(c: StatusConector): SituacaoLigacao {
   if (c.modo === 'simulacao') return { tom: 'warning', rotulo: 'Simulação', detalhe: 'Nada é enviado; os documentos ficam em arquivos para conferência' };
   if (c.wms?.chaveRecusada) return { tom: 'danger', rotulo: 'Chave recusada', detalhe: 'Confira a chave de API na tela Integração ERP do WMS' };
+  if (c.vinculo?.situacao === 'recusado') {
+    return c.vinculo.codigo === 'INSTALACAO_DESATIVADA'
+      ? { tom: 'danger', rotulo: 'Desativado', detalhe: 'Este conector foi desativado na tela Integração ERP do WMS. Ele não lê nem envia. Para voltar, abra Configurações e salve de novo.' }
+      : { tom: 'danger', rotulo: 'Outro computador', detalhe: `O conector desta empresa já roda ${c.vinculo.outroComputador ? `no computador ${c.vinculo.outroComputador}` : 'em outro computador'}. Este não lê nem envia. Para trocar, um administrador libera no WMS, em Integração ERP, aba Conector.` };
+  }
   if (c.wms?.pausadoPorFalha) return { tom: 'danger', rotulo: 'Sem conexão', detalhe: 'Nada se perde: o envio volta sozinho' };
   return { tom: 'success', rotulo: 'Conectado', detalhe: c.hoje?.ultimoEnvioEm ? `Último envio ${horaOuData(c.hoje.ultimoEnvioEm)}` : 'Nenhum envio ainda' };
 }
